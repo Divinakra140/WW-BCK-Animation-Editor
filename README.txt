@@ -32,6 +32,17 @@ When you like it, press "Save for the game". Next to your .arc file you get a fo
 If you want to go on another day, save your .blend file. "Start over" reads an animation from the file again.
 
 
+Files with more than one model
+
+Many .arc files have more than one model inside. The Darknut in Tn.arc, for example, has his body, armor, shield and helmets as separate models. The add-on opens one of them, the one that most of the animations are made for. That's nearly always the body.
+
+To see another one, press "Another model of this file" and pick it. It appears next to the first one, with its own bones and its own animations. The list always shows the animations of the model you selected.
+
+Some models have no animations, like the shield of the Darknut. The code of the game attaches them to the body while you play. In Blender the parts stand next to the body and not on it, so you can't see right away if a sword or a shield goes through the body. Check that in the game.
+
+For a few characters with a separate head, like the pirates of Tetra, the add-on puts the head on by itself.
+
+
 How to make a new animation
 
 Press "New animation" and give it a name and a last frame. The game plays 30 frames in one second. Then pose the bones and make your keys.
@@ -75,7 +86,7 @@ Good to know
 
 Bones that you don't touch keep the exact numbers they had in the game. You can use your own controls, like IK, because the add-on saves what you see. Just don't delete or rename the bones of the game.
 
-"More animations" adds the animations of another file to the list, if they are made for a model with the same number of bones. "Another model of this file" is for .arc files with more than one model.
+"More animations" adds the animations of another file to the list, if they are made for a model with the same number of bones.
 
 Bones that get squashed very hard can look a little different in Blender than in the game. And in some cases the code of the game decides if an animation plays once or again and again, no matter what you pick here.
 
