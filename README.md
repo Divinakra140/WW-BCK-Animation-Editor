@@ -1,0 +1,84 @@
+# **WW-BCK-Animation-Editor**
+
+- This is a Blender add-on for the animations of The Legend of Zelda: The Wind Waker for the GameCube. You can open the animations of the game, change them, and make new ones.
+- Every character in the game moves with .bck files. A .bck file says how all the bones of a model turn and move, for example when Link walks or an enemy attacks. The .bck files are inside the .arc files in files/res/Object, usually together with the model.
+- The add-on opens the .arc file, shows the model with its real bones from the game, and lets the bones play the animation. You change it with normal keys, like any other animation in Blender. Then you save it with one button, and it makes the .bck and a finished copy of the .arc file.
+- You don't have to rig anything. The bones and the skin come from the model of the game.
+- For the live cutscenes there is [WW-STB-Cutscene-Editor](https://github.com/Divinakra140/WW-STB-Cutscene-Editor), and for the prerendered movies there is [Wind-Waker-MP4-THP-Converter](https://github.com/Divinakra140/Wind-Waker-MP4-THP-Converter).
+
+## What you need
+
+- You need Blender, which is free at blender.org, and the files of your own copy of the game. There are no game files in here. The add-on was tested on a Mac with Blender 2.79 and 4.5, and with the USA version of the game. It should also work on Windows and with other versions of Blender, but that wasn't tested.
+- You need to know how to animate in Blender. This tool doesn't animate for you, it only brings the animations from the game into Blender and back.
+- Extract the whole game first. In Dolphin, right-click the game, go to Properties, then Filesystem, right-click the disc and pick Extract Entire Disc. You can also use [GCFT](https://github.com/LagoLunatic/GCFT).
+
+## How to install it
+
+- Download WW-BCK-Animation-Editor.zip from the Releases page and unpack it. Inside is another zip called "Blender add-on.zip". Don't unpack that one.
+- In new versions of Blender, go to Edit, Preferences, Add-ons, click the little arrow at the top right and pick Install from Disk. In Blender 2.79, go to File, User Preferences, Add-ons and pick Install Add-on from File.
+- Pick "Blender add-on.zip" and switch the add-on on.
+- In the 3D view, press N and click the tab "WW Animation". In Blender 2.79, press T instead, the tab is on the left side.
+- If you downloaded the source instead, run make_zip.py once. It makes the zip for Blender.
+
+## How to change an animation
+
+- Press "Open a model" and pick an .arc file from files/res/Object of your extracted game.
+- You see the model, its bones, and a list with all the animations that fit it. The number next to the name is the last frame. Pick one and press "Open this animation".
+- Select a bone, go to a frame, turn the bone with R and press I to make a key. "Make keys by itself" does the last part for you.
+- "Make the end like the start" gives the last frame the same pose as the first one. That's for animations that play again and again, like walking.
+- Press "Save for the game". Next to your .arc file you get a folder that ends in "animations". Your .bck is in there, and the finished .arc is in the folder "new" inside it. The file you opened is never changed.
+- You can change as many animations as you want. All the ones you saved go into the same new .arc file.
+- To go on later, save your .blend file. "Start over" reads an animation from the file again.
+
+## How to make a new animation
+
+- Press "New animation" and give it a name and a last frame. The game plays 30 frames in one second. It can start with the pose you see or with the resting pose of the model.
+- To see it in the game, save it with the name of the animation you want to replace. The game doesn't know new names by itself.
+- If you use a new name, you still get the .bck file. It only goes into the .arc file if that doesn't break the other animations. Most of the time the game looks for an animation by its place in the .arc file, and not by its name, so a new one in the middle would move all the others. The Demo files of the cutscenes don't have this problem.
+
+## How to get a completely new animation into the game
+
+- This tool makes the animation, but it doesn't change the code of the game. If you want to add a new move without replacing an old one, the code has to play it.
+- For cutscenes you don't need any code. Save the animation into the Demo .arc file of the cutscene, then pick it in the cutscene with [WW-STB-Cutscene-Editor](https://github.com/Divinakra140/WW-STB-Cutscene-Editor).
+- For everything else, you have to change the code of the character. For Link that's main.dol. Most other characters and enemies have their own .rel file.
+- The code has to say which animation to play, when it starts, how fast it plays and what comes after it. It can find the animation by its place in the .arc file or by its name. The name is safer, because the place can change.
+- If the code already plays an animation at the right moment, you may only have to change one number, so it plays yours instead.
+- You can also save yours with the name of an animation the game never uses. Then the other animations stay in their place, but the code still has to play it.
+- The code of the game is explained at [github.com/zeldaret/tww](https://github.com/zeldaret/tww).
+
+## How to change the animations of Link
+
+- Open Link.arc. His animations are in LkAnm.arc, LkD00.arc and LkD01.arc. If these files are in the same folder, the add-on finds them by itself.
+- The game often takes his legs from one animation and his upper body from another one. When he just stands there, for example, the legs come from "waits" and the arms from "wait". If you change something and don't see it in the game, that's probably why.
+- The game only has a small space in its memory for the animations of Link. The add-on tells you if yours may be too big. Then make it shorter or use fewer keys.
+- Link's hands, hair and weapons are other models, so you may not see them.
+
+## How to add sounds
+
+- Some animations have sounds inside, like the steps of Link. You see them as markers in the timeline. Move or delete them like any other marker.
+- "Add a sound" adds one of the game's own sounds at the frame you are at.
+- Some characters have their sounds in a separate .bas file, and many sounds come from the code of the game. Those are not shown and stay the way they are.
+
+## How to put it into the game
+
+- Copy the new .arc file over the old one in files/res/Object of your extracted game. Keep a copy of the old one first.
+- Dolphin can play the extracted game right away if you open main.dol in the folder sys. To make an ISO again, use [GCFT](https://github.com/LagoLunatic/GCFT).
+
+## Good to know
+
+- Bones that you don't touch keep the exact numbers they had in the game.
+- You can use your own controls, like IK or constraints. The add-on saves what you see. Just don't delete or rename the bones of the game.
+- "More animations" adds the animations of another .arc file or a single .bck file to the list. They have to be made for a model with the same number of bones.
+- "Another model of this file" is for .arc files with more than one model.
+- Bones that get squashed very hard can look a little different in Blender, because Blender can't squash them the way the game does.
+- In some cases the code of the game decides if an animation plays once or again and again, no matter what you pick here.
+- This tool is only for the bones. Faces that change and textures that move are in other kinds of files.
+- If you made your own model, turn it into a .bdl file first, for example with [SuperBMD](https://github.com/RenolY2/SuperBMD). Then you can open it here.
+
+## License
+
+- You can use, change and share this tool for free. If you share a changed version, share its source under the same license too. The full text is in the file LICENSE, which is the GNU General Public License, version 3.
+
+## Thank you
+
+- Thank you to the people who decompile The Wind Waker. Their work shows how the game reads its animations and models. You find them at [github.com/zeldaret/tww](https://github.com/zeldaret/tww).

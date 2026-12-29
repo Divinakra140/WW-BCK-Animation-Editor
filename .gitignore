@@ -1,0 +1,16 @@
+# files of the game don't belong here
+*.arc
+*.bck
+*.bdl
+*.bmd
+*.iso
+* animations/
+
+# made by make_zip.py, and the zip when it's unpacked here
+/WW-BCK-Animation-Editor/
+*.zip
+
+._*
+.DS_Store
+__pycache__/
+*.pyc
