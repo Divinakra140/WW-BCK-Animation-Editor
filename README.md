@@ -17,6 +17,7 @@
 - Download WW-BCK-Animation-Editor.zip from the Releases page and unpack it. Inside is another zip called "Blender add-on.zip". Don't unpack that one.
 - In new versions of Blender, go to Edit, Preferences, Add-ons, click the little arrow at the top right and pick Install from Disk. In Blender 2.79, go to File, User Preferences, Add-ons and pick Install Add-on from File.
 - Pick "Blender add-on.zip" and switch the add-on on.
+- In Blender 2.79, also press "Save User Settings" at the bottom of that window. Otherwise the add-on is switched off again the next time you start Blender.
 - In the 3D view, press N and click the tab "WW Animation". In Blender 2.79, press T instead, the tab is on the left side.
 - If you downloaded the source instead, run make_zip.py once. It makes the zip for Blender.
 
@@ -26,7 +27,10 @@
 - You see the model, its bones, and a list with all the animations that fit it. The number next to the name is the last frame. Pick one and press "Open this animation".
 - Select a bone, go to a frame, turn the bone with R and press I to make a key. "Make keys by itself" does the last part for you.
 - "Make the end like the start" gives the last frame the same pose as the first one. That's for animations that play again and again, like walking.
-- Press "Save for the game". Next to your .arc file you get a folder that ends in "animations". Your .bck is in there, and the finished .arc is in the folder "new" inside it. The file you opened is never changed.
+- Press "Save for the game". A window asks you how you want to save it.
+- "Make a separate .arc file" leaves the file you opened alone. Next to it you get a folder that ends in "animations". Your .bck is in there, and the finished .arc is in the folder "new" inside it. Your game doesn't change until you copy that .arc into it yourself.
+- "Replace the .arc file I opened" writes your animation right into that file, so there is no second one. It will never be the same again, and you can't undo it in Blender, so you have to tick "Yes, I'm sure" first. Leave "Keep a backup of the old file" on. The old file is then kept in the folder "backup" inside the "animations" folder.
+- "Only make the .bck file" makes no .arc at all.
 - You can change as many animations as you want. All the ones you saved go into the same new .arc file.
 - To go on later, save your .blend file. "Start over" reads an animation from the file again.
 
@@ -70,7 +74,8 @@
 
 ## How to put it into the game
 
-- Copy the new .arc file over the old one in files/res/Object of your extracted game. Keep a copy of the old one first.
+- If you made a separate .arc file, copy it over the old one in files/res/Object of your extracted game. Keep a copy of the old one first.
+- If you replaced the .arc file inside of your extracted game, it's already in there.
 - Dolphin can play the extracted game right away if you open main.dol in the folder sys. To make an ISO again, use [GCFT](https://github.com/LagoLunatic/GCFT).
 
 ## Good to know

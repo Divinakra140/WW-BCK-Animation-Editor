@@ -3,7 +3,7 @@
 bl_info = {
     'name': 'WW-BCK-Animation-Editor',
     'author': 'Divinakra',
-    'version': (1, 0, 0),
+    'version': (1, 1, 0),
     'blender': (2, 79, 0),
     'location': '3D View > side panel > WW Animation (in Blender 2.79: left side, press T)',
     'description': 'Opens the models of The Wind Waker with their bones, and edits or makes their animations (.bck)',
@@ -11,6 +11,7 @@ bl_info = {
 }
 
 import base64
+import hashlib
 import json
 import os
 import re
@@ -333,6 +334,28 @@ def is_arc(path):
     return path.lower().endswith('.arc')
 
 
+def in_game(path):
+    """If this file is inside of an extracted game."""
+    return bool(re.search(r'[\\/]files[\\/]res[\\/]', os.path.abspath(path), re.I))
+
+
+def backups(path):
+    """The copies of this file from before it was replaced, the oldest one first."""
+    folder, (base, end) = os.path.join(own_folder(path), 'backup'), os.path.splitext(os.path.basename(path))
+    out = []
+    while os.path.isfile(os.path.join(folder, '%s%s%s' % (base, ' %d' % (len(out) + 1) if out else '', end))):
+        out.append(os.path.join(folder, '%s%s%s' % (base, ' %d' % (len(out) + 1) if out else '', end)))
+    return out
+
+
+def as_it_was(path, name):
+    """An animation the way it was before you replaced the file, or None."""
+    for p in backups(path)[:1] + [path]:
+        b = file_in(open_arc(p), name)
+        if b is not None:
+            return b
+
+
 def file_in(arc, name):
     return next((fs.unpack_yaz0(f['data']) for f in arc.real() if f['name'].lower() == name.lower()), None)
 
@@ -571,32 +594,58 @@ def add_model(context, path, name, sources):
 
 # ------------------------------------------------------------------------------- saving
 
-def into_arc(path, name, force):
-    """Makes the new .arc with all your animations. Gives (where it is, what to tell)."""
-    folder, arc, notes = own_folder(path), open_arc(path), []
-    out = os.path.join(folder, 'new', os.path.basename(path))
+def saved_moves(path):
+    """The .bck files in your folder for this .arc: {name: bytes}"""
+    folder = own_folder(path)
+    return {n: fs.read(os.path.join(folder, n)) for n in sorted(os.listdir(folder)) if n.lower().endswith('.bck') and not n.startswith('.')} \
+        if os.path.isdir(folder) else {}
+
+
+def new_file(path):
+    """Where the separate .arc goes."""
+    return os.path.join(own_folder(path), 'new', os.path.basename(path))
+
+
+def into_arc(path, name, data, force):
+    """The .arc with all your animations in it. Gives (the .arc or None, what to tell)."""
+    arc, out, notes = open_arc(path), new_file(path), []
     before = {f['name'].lower() for f in open_arc(out).real()} if os.path.isfile(out) else set()
     there = {f['name'].lower() for f in arc.real()}
     # in the files of cutscenes the game looks for a movement by its name or number, everywhere else by its place in the list
     free = re.match(r'demo\d+\.arc$', os.path.basename(path), re.I)
-    put = False
-    for n in sorted(os.listdir(folder)):
-        if n.startswith('.') or not n.lower().endswith('.bck'):
-            continue
-        now = n.lower() == name.lower()
+    put, every = False, {n: b for n, b in saved_moves(path).items() if n.lower() != name.lower()}
+    every[name] = data
+    for n in sorted(every):
+        now = n == name
         if n.lower() not in there and not (free or force and now or n.lower() in before or not arc.moves_others('bck')):
             if now:
                 notes.append('%s is not in the .arc, because %s has no animation with this name, and a new one would break the others. '
                              'Use the name of the one you want to replace' % (n, os.path.basename(path)))
             continue
-        arc.put(n, fs.read(os.path.join(folder, n)))
+        arc.put(n, every[n])
         put = put or now
-    if not put:
-        return None, notes
-    if not os.path.isdir(os.path.dirname(out)):
-        os.makedirs(os.path.dirname(out))
-    fs.write(out, arc.build())
-    return out, notes
+    return arc if put else None, notes
+
+
+def replace_file(scene, path, data, backup):
+    """Writes over the .arc you opened. Gives where the copy of the old one is, or None."""
+    wrote, old, safe = json.loads(scene.get('wwa_wrote', '{}')), fs.read(path), None
+    # no new copy for each save, only when the file is not the one that was written here the last time
+    if backup and wrote.get(path) != hashlib.md5(old).hexdigest():
+        have = backups(path)
+        safe = next((p for p in have if fs.read(p) == old), None)
+        if safe is None:
+            base, end = os.path.splitext(os.path.basename(path))
+            safe = os.path.join(own_folder(path), 'backup', '%s%s%s' % (base, ' %d' % (len(have) + 1) if have else '', end))
+            if not os.path.isdir(os.path.dirname(safe)):
+                os.makedirs(os.path.dirname(safe))
+            fs.write(safe, old)
+            if fs.read(safe) != old:
+                raise Oops('the backup could not be written, so %s was not changed' % os.path.basename(path))
+    fs.write(path, data)
+    wrote[path] = hashlib.md5(data).hexdigest()
+    scene['wwa_wrote'] = json.dumps(wrote)
+    return safe
 
 
 def target_of(arm, name, path=''):
@@ -615,12 +664,12 @@ def link_room(path, name):
         return None
     if os.path.basename(path).lower() != 'lkanm.arc':
         return LINK_ROOMS[-1]
-    old = file_in(open_arc(path), name)
+    old = as_it_was(path, name)
     return next((x for x in LINK_ROOMS if old is None or len(old) <= x), LINK_ROOMS[-1])
 
 
-def save_move(context, arm, title, into, force):
-    """Writes the .bck and the new .arc. Gives (what to tell, is it a warning)."""
+def save_move(context, arm, title, where, force, backup=True):
+    """Writes the .bck and the new .arc. where: copy, game or bck. Gives (what to tell, is it a warning)."""
     action, scene = settle(context, arm), context.scene
     title = re.sub(r'\.bck$', '', title.strip(), flags=re.I)
     if not re.match(r'^[a-zA-Z0-9_]{1,40}$', title):
@@ -646,21 +695,35 @@ def save_move(context, arm, title, into, force):
                    (len(data) / 1024, LINK_ROOMS[-1] // 1024))
     if room and len(data) > room:
         warn.append('It has %.1f KB, but the game may only have %d KB for this one, and then it breaks. Make it shorter or simpler' % (len(data) / 1024, room // 1024))
-    folder = own_folder(path)
-    if not os.path.isdir(folder):
-        os.makedirs(folder)
-    fs.write(os.path.join(folder, name), data)
-    out = None
-    if into and is_arc(path):
-        out, more = into_arc(path, name, force)
-        warn += more
+    folder, file = own_folder(path), os.path.basename(path)
+    arc, more = into_arc(path, name, data, force) if where != 'bck' and is_arc(path) else (None, [])
+    warn += more
+    replaced = arc is not None and where == 'game'
+    if replaced:
+        safe = replace_file(scene, path, arc.build(), backup)
+        said = 'It is in %s now.' % path
+        said += ' The old one is in %s' % safe if safe else ''
+        if not in_game(path):
+            warn.append('This file is not inside of an extracted game, so copy it into yours')
+    # your folder has the newest one too, but it isn't made only for a file that was replaced
+    if not replaced or any(n.lower() == name.lower() for n in saved_moves(path)):
+        if not os.path.isdir(folder):
+            os.makedirs(folder)
+        fs.write(os.path.join(folder, name), data)
+    if not replaced and arc is not None:
+        out = new_file(path)
+        if not os.path.isdir(os.path.dirname(out)):
+            os.makedirs(os.path.dirname(out))
+        fs.write(out, arc.build())
+        said = 'Your game is not changed yet. Copy the new %s into it, from %s' % (file, os.path.dirname(out))
+    elif not replaced:
+        said = 'It is in %s' % folder
     action['wwa_name'], action['wwa_path'] = name, path
     leave(scene, action)
     enter(scene, action)
     fill_list(arm)
     arm.wwa_index = next((i for i, m in enumerate(arm.wwa_moves) if m.name == name and m.path == path), arm.wwa_index)
-    said = 'Saved %s, %d frames, %.1f KB. ' % (name, length, len(data) / 1024.)
-    said += 'The new file for the game is %s' % out if out else 'It is in %s' % folder
+    said = 'Saved %s, %d frames, %.1f KB. ' % (name, length, len(data) / 1024.) + said
     return said + ''.join('. ' + w for w in warn), bool(warn)
 
 
@@ -816,7 +879,7 @@ def load_move(context, arm, item, original=False):
     if item.own and not original:
         b = fs.read(os.path.join(own_folder(path), name))
     else:
-        b = file_in(open_arc(path), name) if is_arc(path) else fs.unpack_yaz0(fs.read(path))
+        b = (as_it_was if original else lambda p, n: file_in(open_arc(p), n))(path, name) if is_arc(path) else fs.unpack_yaz0(fs.read(path))
     if b is None:
         raise Oops('%s is only in your own folder, the game has no original of it' % name)
     try:
@@ -870,7 +933,7 @@ class WWA_OT_fresh(WithItem, bpy.types.Operator):
     bl_idname = 'wwa.fresh'
     bl_label = 'Start over'
     which = EnumProperty(name='Read', items=[('own', 'The last one you saved', 'If you never saved it, this is the one of the game'),
-                                             ('game', 'The original of the game', 'The one in the .arc file you opened')])
+                                             ('game', 'The original of the game', 'The one in the .arc file you opened, or in its backup if you replaced it')])
 
     def invoke(self, context, event):
         return context.window_manager.invoke_props_dialog(self)
@@ -974,35 +1037,73 @@ class WWA_OT_sound(WithMove, bpy.types.Operator):
         return '%s plays at frame %d' % (self.sound, context.scene.frame_current)
 
 
+def wide(context, n):
+    """Blender 2.79 counts the width of a window in dots, so on a sharp screen the words would be cut off."""
+    if bpy.app.version >= (2, 80, 0):
+        return n
+    y = context.user_preferences.system
+    return int(n * getattr(y, 'pixel_size', 1) * y.dpi / 72 * 1.1)
+
+
 @props
 class WWA_OT_save(WithMove, bpy.types.Operator):
-    """Saves this animation for the game, as a .bck file and in a copy of the .arc file. The file you opened is never changed"""
+    """Saves this animation for the game. You choose if you want a separate .arc file, or if the one you opened gets replaced"""
     bl_idname = 'wwa.save'
     bl_label = 'Save for the game'
     title = StringProperty(name='Name', description='The game finds its animations by their place in the .arc file. To replace one, use its name')
-    into = BoolProperty(name='Put it into a copy of the .arc', default=True)
+    where = EnumProperty(name='Save', items=[
+        ('copy', 'Make a separate .arc file', 'The file you opened stays the way it is. You copy the new one into your game yourself'),
+        ('game', 'Replace the .arc file I opened', 'Writes over the file you opened, so there is no second one'),
+        ('bck', 'Only make the .bck file', 'No .arc file')])
+    backup = BoolProperty(name='Keep a backup of the old file (a good idea)', default=True, description='Puts a copy of the old file into your folder first')
+    sure = BoolProperty(name='Yes, I\'m sure', default=False, options={'SKIP_SAVE'})
     force = BoolProperty(name='Add it even if the others move', description='Only for people who change the code of the game too. A new animation moves '
                          'the files behind it to another place in the .arc, and the game finds most of them by their place')
 
     def invoke(self, context, event):
-        self.title, self.into, self.force = os.path.splitext(action_of(rig(context))['wwa_name'])[0], True, False
-        return context.window_manager.invoke_props_dialog(self, width=360)
+        self.title, self.sure, self.backup, self.force = os.path.splitext(action_of(rig(context))['wwa_name'])[0], False, True, False
+        return context.window_manager.invoke_props_dialog(self, width=wide(context, 440))
 
     def draw(self, context):
         l, arm = self.layout, rig(context)
         l.prop(self, 'title')
         name = re.sub(r'\.bck$', '', self.title.strip(), flags=re.I) + '.bck'
         path = target_of(arm, name, action_of(arm)['wwa_path'])
+        if not is_arc(path):
+            return
+        file, folder = os.path.basename(path), os.path.basename(own_folder(path))
         there = any(m.name.lower() == name.lower() and m.path == path for m in arm.wwa_moves)
-        if is_arc(path):
-            l.prop(self, 'into')
-            l.label(text='%s in %s' % ('It replaces the old one' if there else 'This name is not', os.path.basename(path)),
-                    icon='FILE_TICK' if there else 'QUESTION')
-            if not there:
-                l.prop(self, 'force')
+        l.label(text='%s in %s' % ('It replaces the old one' if there else 'This name is not', file), icon='FILE_TICK' if there else 'QUESTION')
+        if not there:
+            l.prop(self, 'force')
+        l.column(align=True).prop(self, 'where', expand=True)
+        b = l.box().column()
+        if self.where == 'copy':
+            b.label(text='The new %s goes into the folder "%s", in "new".' % (file, folder), icon='FILE_FOLDER')
+            b.label(text='Your game doesn\'t change until you copy it into the game yourself.')
+        elif self.where == 'game':
+            b.label(text='Are you sure? %s will never be the same again.' % file, icon='ERROR')
+            b.label(text='You can\'t undo this in Blender. The file is in')
+            b.label(text=os.path.dirname(path))
+            if not in_game(path):
+                b.label(text='That is not inside of an extracted game, so you still have to copy it there.', icon='QUESTION')
+            b.prop(self, 'backup')
+            if self.backup:
+                b.label(text='The backup goes into the folder "%s", in "backup".' % folder)
+            else:
+                b.label(text='Without a backup, the old file is gone.', icon='ERROR')
+            l.prop(self, 'sure')
+        else:
+            b.label(text='It goes into the folder "%s".' % folder, icon='FILE_FOLDER')
+        more = len([n for n in saved_moves(path) if n.lower() != name.lower()])
+        if more and self.where != 'bck':
+            b.label(text='The other %d you saved for this file go in too.' % more if more > 1 else 'The other one you saved for this file goes in too.')
 
     def go(self, context):
-        said, warning = save_move(context, rig(context), self.title, self.into, self.force)
+        arm = rig(context)
+        if self.where == 'game' and not self.sure:
+            raise Oops('nothing was saved. To replace the file, tick "Yes, I\'m sure", or choose a separate .arc file')
+        said, warning = save_move(context, arm, self.title, self.where, self.force, self.backup)
         self.kind = 'WARNING' if warning else 'INFO'
         return said
 
