@@ -3,7 +3,7 @@
 bl_info = {
     'name': 'WW-BCK-Animation-Editor',
     'author': 'Divinakra',
-    'version': (1, 4, 0),
+    'version': (1, 5, 0),
     'blender': (2, 79, 0),
     'location': '3D View > side panel > WW Animation (in Blender 2.79: left side, press T)',
     'description': 'Opens the models of The Wind Waker with their bones, and edits or makes their animations (.bck)',
@@ -183,6 +183,22 @@ def keys(data, path, a, limit, first=0, owner=None):
 def move_mode(context, mode):
     if context.object and context.object.mode != mode:
         bpy.ops.object.mode_set(mode=mode)
+
+
+def leave_edit(context):
+    """Buttons only work right when nothing is being edited any more, also not an object that isn't selected."""
+    for x in [x for x in context.scene.objects if x.mode not in ('OBJECT', 'POSE')]:
+        now = context.object
+        if NEW:
+            context.view_layer.objects.active = x
+        else:
+            context.scene.objects.active = x
+        if bpy.ops.object.mode_set.poll():
+            bpy.ops.object.mode_set(mode='OBJECT')
+        if NEW:
+            context.view_layer.objects.active = now
+        else:
+            context.scene.objects.active = now
 
 
 def activate(context, obj):
@@ -1305,6 +1321,7 @@ class Button:
 
     def execute(self, context):
         try:
+            leave_edit(context)
             r = self.go(context)
         except (Oops, OSError) as e:
             s = str(e)

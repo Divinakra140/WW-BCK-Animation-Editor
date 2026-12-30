@@ -93,7 +93,7 @@ Some animations have sounds inside, like the steps of Link. You see them as mark
 
 How to put it into the game
 
-If you made a separate .arc file, copy it over the old one in files/res/Object of your extracted game. Keep a copy of the old one first. If you replaced the .arc file inside of your extracted game, it's already in there. Dolphin can play the extracted game right away if you open main.dol in the folder sys. If you want an ISO again, you can make one with GCFT, which is free at github.com/LagoLunatic/GCFT.
+If you made a separate .arc file, copy it over the old one in files/res/Object of your extracted game. Keep a copy of the old one first. If you replaced the .arc file inside of your extracted game, it's already in there. Dolphin can play the extracted game right away if you open main.dol in the folder sys. If you want an ISO again, you can make one with GCFT, which is free at github.com/LagoLunatic/GCFT. Before you do that, move the folder that ends with "animations" out of files/res/Object. It has your .bck files and your backups in it, and the ISO would only get bigger for nothing.
 
 
 Good to know
