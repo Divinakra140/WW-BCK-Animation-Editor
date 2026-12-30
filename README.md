@@ -8,7 +8,7 @@
 
 ## What you need
 
-- You need Blender, which is free at blender.org, and the files of your own copy of the game. There are no game files in here. The add-on was tested with Blender 2.79 and 4.5, and with the USA version of the game
+- You need Blender, which is free at [blender.org](https://www.blender.org/), and the files of your own copy of the game. There are no game files in here. The add-on was tested with Blender 2.79 and 4.5, and with the USA version of the game
 - You need to know how to animate in Blender. This tool doesn't animate for you, it only brings the animations from the game into Blender and back.
 - Extract the whole game first. In Dolphin, right-click the game, go to Properties, then Filesystem, right-click the disc and pick Extract Entire Disc. You can also use [GCFT](https://github.com/LagoLunatic/GCFT).
 
