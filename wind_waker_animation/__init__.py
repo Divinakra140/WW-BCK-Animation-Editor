@@ -3,7 +3,7 @@
 bl_info = {
     'name': 'WW-BCK-Animation-Editor',
     'author': 'Divinakra',
-    'version': (1, 5, 0),
+    'version': (1, 6, 0),
     'blender': (2, 79, 0),
     'location': '3D View > side panel > WW Animation (in Blender 2.79: left side, press T)',
     'description': 'Opens the models of The Wind Waker with their bones, and edits or makes their animations (.bck)',
@@ -22,17 +22,19 @@ import zlib
 
 import bpy
 import numpy as np
-from bpy.props import BoolProperty, CollectionProperty, EnumProperty, IntProperty, PointerProperty, StringProperty
+from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatProperty, IntProperty, PointerProperty, StringProperty
 from mathutils import Matrix
 
 from . import bones as bn
 from . import curves as cv
 from . import extras as ex
 from . import files as fs
+from . import folders
 from . import models
 
 NEW = bpy.app.version >= (2, 80, 0)
 Oops = fs.Oops
+FOLDERS = folders.Folders(' animations', 'wind_waker_animation.json', '', Oops)
 FPS = 30
 
 # the game has y up, Blender has z up
@@ -559,8 +561,19 @@ def views(arm, height):
 # ------------------------------------------------------------------------------- the files
 
 def own_folder(path):
-    """Where your animations for this file go."""
-    return os.path.splitext(path)[0] + ' animations'
+    """Where your animations for this file are, or where they will go."""
+    return FOLDERS.place(path) or FOLDERS.beside(path)
+
+
+def make_folder(path):
+    """The same, but the folder is there afterwards."""
+    folder = FOLDERS.place(path)
+    if not folder:
+        raise Oops('nothing was saved. Press "Save for the game" and pick a folder for your animations first')
+    if not os.path.isdir(folder):
+        os.makedirs(folder)
+    FOLDERS.note(path, folder)
+    return folder
 
 
 def is_arc(path):
@@ -862,7 +875,7 @@ def guests_of(path):
     folder, me = os.path.dirname(path), os.path.basename(path).lower()
     beside = {n[:-4].lower(): os.path.join(folder, n) for n in os.listdir(folder) if n.lower().endswith('.arc') and not n.startswith('.') and n.lower() != me}
     home = next((k[:-4] for k, v in MORE.items() if me in [n.lower() for n in v]), None)
-    mine, found, cast = set(joints_in(path).values()), {}, None
+    mine, found, cast, every = set(joints_in(path).values()), {}, None, {}
 
     def fits(names, joints, near=0):
         for file in names:
@@ -871,7 +884,9 @@ def guests_of(path):
             good = [n for n, count in joints_in(beside[file]).items() if abs(count - joints) == near and count > 2]
             if good:
                 # the one with the name of the file, or the biggest
-                sizes = {f['name']: len(f['data']) for f in open_arc(beside[file]).real()}
+                if file not in every:       # unpacking takes long, and Link has hundreds of animations
+                    every[file] = {f['name']: len(f['data']) for f in open_arc(beside[file]).real()}
+                sizes = every[file]
                 return beside[file], min(good, key=lambda n: (n.lower()[:-4] != file, -sizes.get(n, 0), n))
         return None
     for name, _, _, joints, _ in moves_in(path):
@@ -1160,7 +1175,7 @@ def replace_file(scene, path, data, backup):
         safe = next((p for p in have if fs.read(p) == old), None)
         if safe is None:
             base, end = os.path.splitext(os.path.basename(path))
-            safe = os.path.join(own_folder(path), 'backup', '%s%s%s' % (base, ' %d' % (len(have) + 1) if have else '', end))
+            safe = os.path.join(make_folder(path), 'backup', '%s%s%s' % (base, ' %d' % (len(have) + 1) if have else '', end))
             if not os.path.isdir(os.path.dirname(safe)):
                 os.makedirs(os.path.dirname(safe))
             fs.write(safe, old)
@@ -1223,12 +1238,23 @@ def save_limb(arm, path, name, joined, limb, numbers, old, own, end, action, bas
     return {title: bn.pack_bck(size, turn, place, loop, bn.Skeleton(joined.limbs[limb][0]).exact(), old.sound if old and own else None, same)}, []
 
 
-def save_move(context, arm, title, where, force, backup=True):
-    """Writes the .bck and the new .arc. where: copy, game or bck. Gives (what to tell, is it a warning)."""
-    action, scene = settle(context, arm), context.scene
+def clean(title):
+    """The name without .bck, if the game can use it."""
     title = re.sub(r'\.bck$', '', title.strip(), flags=re.I)
     if not re.match(r'^[a-zA-Z0-9_]{1,40}$', title):
         raise Oops('the name can only have letters, numbers and _')
+    return title
+
+
+def needs_folder(path, where, backup):
+    """If you have to pick a folder first. To replace a file without a backup, you don't."""
+    return not FOLDERS.place(path) and (where != 'game' or backup)
+
+
+def save_move(context, arm, title, where, force, backup=True):
+    """Writes the .bck and the new .arc. where: copy, game or bck. Gives (what to tell, is it a warning)."""
+    action, scene = settle(context, arm), context.scene
+    title = clean(title)
     name, length = title + '.bck', scene.frame_end
     # the name stays written like in the game
     name = next((m.name for m in arm.wwa_moves if m.name.lower() == name.lower()), name)
@@ -1278,9 +1304,12 @@ def save_move(context, arm, title, where, force, backup=True):
                    (len(data) / 1024, LINK_ROOMS[-1] // 1024))
     if room and len(data) > room:
         warn.append('It has %.1f KB, but the game may only have %d KB for this one, and then it breaks. Make it shorter or simpler' % (len(data) / 1024, room // 1024))
-    folder, file, new = own_folder(path), os.path.basename(path), dict(arms)
+    # without a folder, the animation is only written into the .arc file
+    folder, file, new = make_folder(path) if where != 'game' or backup or FOLDERS.place(path) else None, os.path.basename(path), dict(arms)
     new[name] = data
     arc, more = into_arc(path, new, force) if where != 'bck' and is_arc(path) else (None, [])
+    if folder is None and (arc is None or more):
+        raise Oops('nothing was saved. %s' % (more[0] if more else '%s can\'t be replaced' % file))
     warn += more
     replaced = arc is not None and where == 'game'
     if replaced:
@@ -1289,13 +1318,10 @@ def save_move(context, arm, title, where, force, backup=True):
         said += ' The old one is in %s' % safe if safe else ''
         if not in_game(path):
             warn.append('This file is not inside of an extracted game, so copy it into yours')
-    # your folder has the newest one too, but it isn't made only for a file that was replaced
-    mine = [n.lower() for n in saved_moves(path)]
-    for n in sorted(new):
-        if not replaced or n.lower() in mine:
-            if not os.path.isdir(folder):
-                os.makedirs(folder)
-            fs.write(os.path.join(folder, n), new[n])
+        if folder:
+            FOLDERS.note(path, folder)
+    for n in sorted(new) if folder else []:
+        fs.write(os.path.join(folder, n), new[n])
     if not replaced and arc is not None:
         out = new_file(path)
         if not os.path.isdir(os.path.dirname(out)):
@@ -1696,6 +1722,138 @@ def wide(context, n):
     return int(n * getattr(y, 'pixel_size', 1) * y.dpi / 72 * 1.1)
 
 
+class Picker(Button):
+    bl_options = {'INTERNAL', 'UNDO'}
+
+    def invoke(self, context, event):
+        home = os.path.expanduser('~')
+        self.directory = os.path.join(FOLDERS.now() or next((p for p in (os.path.join(home, 'Documents'), home) if os.path.isdir(p)), ''), '')
+        context.window_manager.fileselect_add(self)
+        return {'RUNNING_MODAL'}
+
+    def go(self, context):
+        FOLDERS.pick(bpy.path.abspath(self.directory))
+        for arm in rigs(context.scene):
+            fill_list(arm)
+        if self.then:
+            said, warning = save_move(context, rig(context), **json.loads(self.then))
+            self.kind = 'WARNING' if warning else 'INFO'
+            return said
+        return 'New animations are saved in %s from now on' % FOLDERS.now()
+
+
+
+@props
+class WWA_OT_folder(Picker, bpy.types.Operator):
+    """The folder where your animations are saved. Click to pick another one. What you have in the old one stays there, and the add-on still finds it"""
+    bl_idname = 'wwa.folder'
+    bl_label = 'Save my animations here'
+    directory = StringProperty(subtype='DIR_PATH')
+    filter_folder = BoolProperty(default=True, options={'HIDDEN'})
+    then = StringProperty(options={'HIDDEN', 'SKIP_SAVE'})      # what you chose in the save window, if it asked for this folder
+
+
+@props
+class WWA_OT_backup(Picker, bpy.types.Operator):
+    """The folder for the backup. The new .arc file goes right where the old one is"""
+    bl_idname = 'wwa.backup'
+    bl_label = 'Use as backup folder'
+    directory = StringProperty(subtype='DIR_PATH')
+    filter_folder = BoolProperty(default=True, options={'HIDDEN'})
+    then = StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
+
+
+NOTHING = 'Nothing was saved. The .arc file is the way it was'
+
+
+@props
+class WWA_OT_now(WithMove, bpy.types.Operator):
+    """Goes on with what you chose above"""
+    bl_idname = 'wwa.now'
+    bl_label = 'Save for the game'
+    bl_options = {'INTERNAL'}
+    then = StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
+
+    def go(self, context):
+        then = json.loads(self.then)
+        arm = rig(context)
+        path = target_of(arm, clean(then['title']) + '.bck', action_of(arm)['wwa_path'])
+        need = needs_folder(path, then['where'], then['backup'])
+        if need:
+            op = bpy.ops.wwa.backup if then['where'] == 'game' else bpy.ops.wwa.folder
+        else:
+            op = bpy.ops.wwa.sure if then['where'] == 'game' and not then['backup'] else bpy.ops.wwa.write
+        folders.close_window(context, op, then=self.then)
+
+
+class WWA_OT_wait(folders.Wait, bpy.types.Operator):
+    """Keeps the window open until you choose something"""
+    bl_idname = 'wwa.wait'
+
+
+@props
+class WWA_OT_sure(WithMove, bpy.types.Operator):
+    """Asks one more time before the file is replaced without a backup"""
+    bl_idname = 'wwa.sure'
+    bl_label = 'Are you sure?'
+    bl_options = {'INTERNAL'}
+    place = FloatProperty(min=0, max=1, get=folders.look, options={'HIDDEN', 'SKIP_SAVE'})
+    then = StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
+
+    def invoke(self, context, event):
+        return folders.open_window(self, context, wide(context, 440), bpy.ops.wwa.wait, must=True)
+
+    def cancel(self, context):
+        folders.went_away(bpy.ops.wwa.nothing)
+
+    def draw(self, context):
+        folders.draw_sure(self.layout, self, 'wwa.answer', self.then)
+
+    def go(self, context):
+        pass
+
+
+@props
+class WWA_OT_answer(WithMove, bpy.types.Operator):
+    """Replaces the file without a backup, or leaves everything the way it is"""
+    bl_idname = 'wwa.answer'
+    bl_label = 'Are you sure?'
+    bl_options = {'INTERNAL'}
+    yes = BoolProperty(options={'HIDDEN', 'SKIP_SAVE'})
+    then = StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
+
+    def go(self, context):
+        if self.yes:
+            folders.close_window(context, bpy.ops.wwa.write, then=self.then)
+            return
+        folders.close_window(context)
+        return NOTHING
+
+
+class WWA_OT_nothing(Button, bpy.types.Operator):
+    """Says that nothing was saved"""
+    bl_idname = 'wwa.nothing'
+    bl_label = 'Nothing was saved'
+    bl_options = {'INTERNAL'}
+
+    def go(self, context):
+        return NOTHING
+
+
+@props
+class WWA_OT_write(WithMove, bpy.types.Operator):
+    """Saves what you chose in the window"""
+    bl_idname = 'wwa.write'
+    bl_label = 'Save for the game'
+    bl_options = {'INTERNAL', 'UNDO'}
+    then = StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
+
+    def go(self, context):
+        said, warning = save_move(context, rig(context), **json.loads(self.then))
+        self.kind = 'WARNING' if warning else 'INFO'
+        return said
+
+
 @props
 class WWA_OT_save(WithMove, bpy.types.Operator):
     """Saves this animation for the game. You choose if you want a separate .arc file, or if the one you opened gets replaced"""
@@ -1706,23 +1864,44 @@ class WWA_OT_save(WithMove, bpy.types.Operator):
         ('copy', 'Make a separate .arc file', 'The file you opened stays the way it is. You copy the new one into your game yourself'),
         ('game', 'Replace the .arc file I opened', 'Writes over the file you opened, so there is no second one'),
         ('bck', 'Only make the .bck file', 'No .arc file')])
+    place = FloatProperty(min=0, max=1, get=folders.look, options={'HIDDEN', 'SKIP_SAVE'})
     backup = BoolProperty(name='Keep a backup of the old file (a good idea)', default=True, description='Puts a copy of the old file into your folder first')
-    sure = BoolProperty(name='Yes, I\'m sure', default=False, options={'SKIP_SAVE'})
     force = BoolProperty(name='Add it even if the others move', description='Only for people who change the code of the game too. A new animation moves '
                          'the files behind it to another place in the .arc, and the game finds most of them by their place')
 
+    def target(self, context):
+        """(name of the .bck, the file it belongs to, what to make)"""
+        name, arm = re.sub(r'\.bck$', '', self.title.strip(), flags=re.I) + '.bck', rig(context)
+        path = target_of(arm, name, action_of(arm)['wwa_path'])
+        return name, path, self.where if is_arc(path) else 'bck'
+
     def invoke(self, context, event):
-        self.title, self.sure, self.backup, self.force = os.path.splitext(action_of(rig(context))['wwa_name'])[0], False, True, False
-        return context.window_manager.invoke_props_dialog(self, width=wide(context, 440))
+        self.title, self.backup, self.force = os.path.splitext(action_of(rig(context))['wwa_name'])[0], True, False
+        return folders.open_window(self, context, wide(context, 440), bpy.ops.wwa.wait, field=True)
+
+    def cancel(self, context):
+        folders.went_away(bpy.ops.wwa.nothing)
+
+    def check(self, context):
+        return True         # Blender 2.79 only shows what changed in the window if this says so
 
     def draw(self, context):
+        self.draw_choice(context)
+        folders.draw_place(self.layout, self)
+
+    def draw_choice(self, context):
         l, arm = self.layout, rig(context)
+        l.label(text='Save for the game')
         l.prop(self, 'title')
-        name = re.sub(r'\.bck$', '', self.title.strip(), flags=re.I) + '.bck'
-        path = target_of(arm, name, action_of(arm)['wwa_path'])
+        name, path, where = self.target(context)
+        ask, lost = needs_folder(path, where, self.backup), FOLDERS.lost()
+        then = {'title': self.title, 'where': where, 'force': self.force, 'backup': self.backup}
         if not is_arc(path):
+            if ask:
+                l.label(text='Next, you choose a folder for your animations.', icon='FILE_FOLDER')
+            folders.main_button(l, 'wwa.now', 'Choose where to save the .bck' if ask else 'Make the .bck', then)
             return
-        file, folder = os.path.basename(path), os.path.basename(own_folder(path))
+        file, folder = os.path.basename(path), own_folder(path)
         there = any(m.name.lower() == name.lower() and m.path == path for m in arm.wwa_moves)
         l.label(text='%s in %s' % ('It replaces the old one' if there else 'This name is not', file), icon='FILE_TICK' if there else 'QUESTION')
         if not there:
@@ -1733,32 +1912,53 @@ class WWA_OT_save(WithMove, bpy.types.Operator):
                 l.label(text='The %s %s saved with it, in %s' % (WORDS.get(k, k), 'are' if k in MANY else 'is', there[k][0]), icon='FILE_TICK')
         l.column(align=True).prop(self, 'where', expand=True)
         b = l.box().column()
-        if self.where == 'copy':
-            b.label(text='The new %s goes into the folder "%s", in "new".' % (file, folder), icon='FILE_FOLDER')
+        if ask and lost:
+            b.label(text='The folder you picked before isn\'t there right now:', icon='ERROR')
+            folders.show_path(b, lost)
+        if self.where == 'copy' and ask:
+            b.label(text='Next, you choose a folder for your animations.', icon='FILE_FOLDER')
+            b.label(text='The new %s goes in there, together with your .bck files.' % file)
+            b.label(text='You only choose it once, and you can change it later in the panel.')
+            b.label(text='Your game doesn\'t change until you copy the new file into it yourself.')
+        elif self.where == 'copy':
+            b.label(text='The new %s goes into the folder "new" in' % file, icon='FILE_FOLDER')
+            folders.show_path(b, folder)
             b.label(text='Your game doesn\'t change until you copy it into the game yourself.')
         elif self.where == 'game':
-            b.label(text='Are you sure? %s will never be the same again.' % file, icon='ERROR')
+            b.label(text='This writes over %s.' % file, icon='ERROR')
             b.label(text='You can\'t undo this in Blender. The file is in')
-            b.label(text=os.path.dirname(path))
+            folders.show_path(b, os.path.dirname(path))
             if not in_game(path):
                 b.label(text='That is not inside of an extracted game, so you still have to copy it there.', icon='QUESTION')
-            b.prop(self, 'backup')
-            if self.backup:
-                b.label(text='The backup goes into the folder "%s", in "backup".' % folder)
-            else:
-                b.label(text='Without a backup, the old file is gone.', icon='ERROR')
-            l.prop(self, 'sure')
+            folders.draw_backup(b, self)
+            if ask:
+                b.label(text='Next, you choose a folder for the backup and your .bck files.', icon='FILE_FOLDER')
+                b.label(text='The .arc itself stays where it is. You only choose this folder once.')
+            elif FOLDERS.place(path):
+                b.label(text='Your .bck files%s go into' % (' and the backup' if self.backup else ''), icon='FILE_FOLDER')
+                folders.show_path(b, folder)
+            if not self.backup:
+                b.label(text='Without a backup, what is in the file now is gone.', icon='ERROR')
+        elif ask:
+            b.label(text='Next, you choose a folder for your animations.', icon='FILE_FOLDER')
+            b.label(text='You only choose it once, and you can change it later in the panel.')
         else:
-            b.label(text='It goes into the folder "%s".' % folder, icon='FILE_FOLDER')
+            b.label(text='It goes into', icon='FILE_FOLDER')
+            folders.show_path(b, folder)
         more = len([n for n in saved_moves(path) if n.lower() != name.lower()])
         if more and self.where != 'bck':
             b.label(text='The other %d you saved for this file go in too.' % more if more > 1 else 'The other one you saved for this file goes in too.')
+        folders.main_button(l, 'wwa.now', {
+            'copy': 'Choose where to save the new .arc' if ask else 'Make the new .arc',
+            'bck': 'Choose where to save the .bck' if ask else 'Make the .bck',
+            'game': 'Permanently replace .arc' if not self.backup else 'Choose a backup .arc location' if ask else 'Back up and replace .arc'}[where], then)
 
     def go(self, context):
         arm = rig(context)
-        if self.where == 'game' and not self.sure:
-            raise Oops('nothing was saved. To replace the file, tick "Yes, I\'m sure", or choose a separate .arc file')
-        said, warning = save_move(context, arm, self.title, self.where, self.force, self.backup)
+        _, path, where = self.target(context)
+        if needs_folder(path, where, self.backup):
+            raise Oops('nothing was saved. Please pick a folder for your animations first')
+        said, warning = save_move(context, arm, self.title, where, self.force, self.backup)
         self.kind = 'WARNING' if warning else 'INFO'
         return said
 
@@ -1793,7 +1993,8 @@ class WWA_PT_panel(bpy.types.Panel):
 
     def draw(self, context):
         s, l, arm = context.scene, self.layout, rig(context)
-        l.operator('wwa.open', icon='FILE_FOLDER' if NEW else 'FILESEL')
+        c = l.column(align=True)
+        c.operator('wwa.open', icon='FILE_FOLDER' if NEW else 'FILESEL')
         if not arm:
             return
         c = l.column(align=True)
@@ -1838,18 +2039,25 @@ class WWA_PT_panel(bpy.types.Panel):
         c.operator('wwa.loop', icon='FILE_REFRESH')
         c.operator('wwa.sound', icon='SPEAKER')
         b.prop(s.tool_settings, 'use_keyframe_insert_auto', text='Make keys by itself')
+        c = l.column(align=True)
+        if FOLDERS.picked():
+            c.label(text='Saved in:')
+            c.operator('wwa.folder', text=FOLDERS.title(), icon='FILE_FOLDER')
         r = l.row()
         r.scale_y = 1.6
         r.operator('wwa.save', icon='FILE_TICK')
 
 
+PROMPT = folders.prompts({'WWA_OT_backup': 'Choosing backup folder', 'WWA_OT_folder': 'Choosing the folder for your animations'})
 CLASSES = [WWA_Move, WWA_UL_moves, WWA_OT_open, WWA_OT_model, WWA_OT_more, WWA_OT_load, WWA_OT_fresh, WWA_OT_new, WWA_OT_loop,
-           WWA_OT_sound, WWA_OT_save, WWA_OT_wear, WWA_PT_panel]
+           WWA_OT_sound, WWA_OT_folder, WWA_OT_save, WWA_OT_backup, WWA_OT_now, WWA_OT_wait, WWA_OT_sure, WWA_OT_answer, WWA_OT_nothing, WWA_OT_write, WWA_OT_wear, WWA_PT_panel]
 
 
 def register():
     for c in CLASSES:
         bpy.utils.register_class(c)
+    for t in folders.file_window_tops():
+        t.prepend(PROMPT)
     bpy.types.Object.wwa_moves = CollectionProperty(type=WWA_Move)
     bpy.types.Object.wwa_index = IntProperty()
     bpy.types.Action.wwa_loop = EnumProperty(name='Play it', items=LOOPS, default='2',
@@ -1860,6 +2068,8 @@ def register():
 
 
 def unregister():
+    for t in folders.file_window_tops():
+        t.remove(PROMPT)
     del bpy.types.Object.wwa_moves, bpy.types.Object.wwa_index, bpy.types.Action.wwa_loop, bpy.types.Scene.wwa_now, bpy.types.Scene.wwa_things, bpy.types.Scene.wwa_others
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)

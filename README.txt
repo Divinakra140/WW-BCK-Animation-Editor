@@ -29,9 +29,11 @@ Select a bone, go to a frame, turn the bone with R and press I to make a key. If
 
 When you like it, press "Save for the game". A window asks you how you want to save it. You can change as many animations as you want, and they all go into the same .arc file.
 
-"Make a separate .arc file" leaves the file you opened alone. Next to it you get a folder that ends in "animations". Your .bck file is in there, and the finished .arc file is in the folder "new" inside it. Your game doesn't change until you copy that .arc file into it yourself.
+The first time, you also pick a folder for your animations when you press the button at the bottom. Only replacing the file without a backup doesn't need one. Pick a folder outside of your game, for example in Documents. You only have to do this once, and you can change it later under "Saved in" in the panel. Every .arc file gets its own folder in there, like "Link animations". If you work on two games that both have a Link.arc, each one gets its own.
 
-"Replace the .arc file I opened" writes your animation right into that file, so there is no second one. The file will never be the same again, and you can't undo it in Blender, so you have to tick "Yes, I'm sure" first. It's a good idea to leave "Keep a backup of the old file" on. The old file is then kept in the folder "backup" inside the "animations" folder.
+"Make a separate .arc file" leaves the file you opened alone. Your .bck file and the finished .arc file go into your animations folder, and the .arc file is in the folder "new" there. Your game doesn't change until you copy that .arc file into it yourself.
+
+"Replace the .arc file I opened" writes your animation right into that file, so there is no second one. The file will never be the same again, and you can't undo it in Blender. If you switch off the backup, a second window asks you if you are sure. With the backup on, the folder you pick is only for the backup and your .bck files. The .arc file stays where it is. It's a good idea to leave "Keep a backup of the old file" on. The old file is then kept in your animations folder, in "backup". Your .bck file goes there too.
 
 "Only make the .bck file" makes no .arc file at all.
 
@@ -93,7 +95,9 @@ Some animations have sounds inside, like the steps of Link. You see them as mark
 
 How to put it into the game
 
-If you made a separate .arc file, copy it over the old one in files/res/Object of your extracted game. Keep a copy of the old one first. If you replaced the .arc file inside of your extracted game, it's already in there. Dolphin can play the extracted game right away if you open main.dol in the folder sys. If you want an ISO again, you can make one with GCFT, which is free at github.com/LagoLunatic/GCFT. Before you do that, move the folder that ends with "animations" out of files/res/Object. It has your .bck files and your backups in it, and the ISO would only get bigger for nothing.
+If you made a separate .arc file, copy it over the old one in files/res/Object of your extracted game. Keep a copy of the old one first. If you replaced the .arc file inside of your extracted game, it's already in there. Dolphin can play the extracted game right away if you open main.dol in the folder sys. If you want an ISO again, you can make one with GCFT, which is free at github.com/LagoLunatic/GCFT. Nothing extra is saved in your game folder, so it doesn't make your ISO bigger.
+
+If you used an older version, there can still be a folder that ends with "animations" in files/res/Object. The add-on goes on using it. You can also move it into your new animations folder, and the add-on finds it there.
 
 
 Good to know
