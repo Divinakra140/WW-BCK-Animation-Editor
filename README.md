@@ -1,5 +1,8 @@
 # **WW-BCK-Animation-Editor**
 
+<img width="1500" height="832" alt="Screenshot 2026-12-30 at 12 45 36 AM" src="https://github.com/user-attachments/assets/540f39fd-90b8-4576-b024-1c6299a7efd0" />
+
+
 - This is a Blender add-on for the animations of The Legend of Zelda: The Wind Waker for the GameCube. You can open the animations of the game, change them, and make new ones.
 - Every character in the game moves with .bck files. A .bck file says how all the bones of a model turn and move, for example when Link walks or an enemy attacks. The .bck files are inside the .arc files in files/res/Object, usually together with the model.
 - The add-on opens the .arc file, shows the model with its real bones from the game, and lets the bones play the animation. You change it with normal keys, like any other animation in Blender. Then you save it with one button, and it makes the .bck and a finished copy of the .arc file.
