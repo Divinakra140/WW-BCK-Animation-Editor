@@ -64,7 +64,7 @@
 - Open Link.arc. His animations are in LkAnm.arc, LkD00.arc and LkD01.arc. If these files are in the same folder, the add-on finds them by itself.
 - The game often takes his legs from one animation and his upper body from another one. When he just stands there, for example, the legs come from "waits" and the arms from "wait". If you change something and don't see it in the game, that's probably why.
 - The game only has a small space in its memory for the animations of Link. The add-on tells you if yours may be too big. Then make it shorter or use fewer keys.
-- Link's hands, hair and weapons are other models, so you may not see them.
+- You see all of Link, with his hair and his hands. His sword, his shield and his other items are separate models that the game puts on him while you play. You can open them next to him with "Another model of this file". Only the pupils of his eyes are missing in Blender. They are still there in the game.
 
 ## How to add sounds
 
