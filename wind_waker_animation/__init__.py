@@ -3,7 +3,7 @@
 bl_info = {
     'name': 'WW-BCK-Animation-Editor',
     'author': 'Divinakra',
-    'version': (1, 1, 0),
+    'version': (1, 4, 0),
     'blender': (2, 79, 0),
     'location': '3D View > side panel > WW Animation (in Blender 2.79: left side, press T)',
     'description': 'Opens the models of The Wind Waker with their bones, and edits or makes their animations (.bck)',
@@ -13,6 +13,7 @@ bl_info = {
 import base64
 import hashlib
 import json
+import math
 import os
 import re
 import struct
@@ -26,6 +27,7 @@ from mathutils import Matrix
 
 from . import bones as bn
 from . import curves as cv
+from . import extras as ex
 from . import files as fs
 from . import models
 
@@ -37,11 +39,68 @@ FPS = 30
 SWAP = np.array([[1., 0, 0, 0], [0, 0, 1, 0], [0, -1, 0, 0], [0, 0, 0, 1]])     # Blender to game
 BACK = SWAP.T
 
-# some characters have their head in another file
-HEADS = {'p1.bdl': 'p1a_head.bdl', 'p2.bdl': 'p2head01.bdl', 'ym.bdl': 'ymhead01.bdl', 'cb.bdl': 'cb_face.bdl'}
+# many characters have their head in another file: how its name starts. You see the first one of the file
+HEADS = {
+    'p1': 'p1[a-z]_head', 'p2': 'p2head', 'ym': 'ymhead', 'yw': 'ywhead', 'cb': 'cb_face', 'bj': 'bj[0-9]_face', 'bm': 'bmhead', 'by1': 'by_head', 'by2': 'by_head',
+    'ko': 'kohead', 'ob': 'oba_head', 'sa': 'sa0', 'ub': 'ub0', 'ug': 'ug0', 'uk': 'ukhead', 'um': 'um0', 'uo': 'uo0', 'uw': 'uw0',
+}
+# the bone it hangs on, if that isn't called head
+HEAD_BONES = {'cb': 'backbone'}
+
+# Things with their own animations, and how the game puts them on a character: what it is, the model, its place (see
+# bones.Together), how the name of its animation comes from the one of the body, the one it has when there is none, for
+# which animations it is there at all, and how its own animations start, if others have the same number of joints
+QUARTER = math.pi / 2
+HERE = (0, 0, 0), (0, 0, 0)
+ITEMS = {
+    'co': [('pearl', 'co_peal.bdl', ('backbone',) + HERE + (False,), [('^co_wait00$', 'copeal_wait01'), ('^co_', 'copeal_')], None, '')],
+    'tn_main': [('armour', 'tn_yoroi1.bmd', ('j_tn_mune1',) + HERE + (False,), [('^aat_', 'yat_'), ('^s_demo_m', 's_demo_y'), ('^a', 'y')], 'ykihon1', '^(a|s_)')],
+    'wz': [('staff', 'wz_stick.bdl', ('wiz_tekubi_r1',) + HERE + (False,), [('^(attack|tame)', r'\1_s')], 'default_s1', '')],
+    'pz': [('bow', 'bow.bdl', ('hand_l1',) + HERE + (False,), [('^', 'arrow_')], None, '')],
+    'ji': [('spear', 'ji_yari.bdl', ('handr', (QUARTER, 0, math.pi), (-13, -4, 10), False), [('^ji_', 'jiyari_')], None, 'attack|guard|kama|inasi')],
+    'ro': [('hat', 'ro_hat.bdl', ('head',) + HERE + (False,), [('^ro_wind$', 'hat_wid')], None, '')],
+    'p2': [('book', 'p2book.bdl', ('backbone',) + HERE + (False,), [('^p2_m', 'p2book_')], None, '^p2_m')],
+    'ko': [('bubble', 'ko_balloon.bdl', ('head2',) + HERE + (True,), [('^ko_', 'balloon_')], None, '^ko_(sleep04|bang)$')],
+    'bgn_kumo1': [('head', 'bgn_head1.bdl', ('atama', (0, 0, 0), (0, 0, 100), False, 2.), [], 'bgn_head1', '')],
+    'bkm': [('core', 'bkm_coa.bmd', ('',) + HERE + (False,), [], 'coa_wait', ''),
+            ('dead core', 'bkm_coa_deadmodel.bmd', ('',) + HERE + (False,), [], None, '^$')],
+    'bpw': [('lantern', 'bpw_kan1.bdl', ('j_bpw_item', (0, 0, math.pi), (0, 0, 0), False), [('^opening', 'opening_kan')], 'kan_default1', '')],
+    'bst': [('left hand', 'lhand.bdl', ('', (0, -QUARTER / 2, 0), (1370, -200, 539), False), [], None, '', 'lh_'),
+            ('right hand', 'rhand.bdl', ('', (0, QUARTER / 2, 0), (-1390, -200, 579), False), [], None, '', 'rh_')],
+    'cb': [('leaves', 'pp.bdl', ('', (0, 0, 0), (0, 24.8, 1.5), False), [('^open$', 'm_open')], 'm_open', '^(open|fly)'),
+           ('nut', 'cb_nut.bdl', ('',) + HERE + (False,), [('^sow$', 'nut_sow')], None, '^sow$')],
+    'bj': [('leaves', 'pp.bdl', ('armr2', (-QUARTER, -QUARTER * 4 / 3, 0), (-1.5, 4.5, -4.2), True), [], 'open', '^fly')],
+    'cc': [('drops', 'cc_ptcl.bdl', ('',) + HERE + (False,), [], None, '^$'), ('puddle', 'cc_beta.bdl', ('',) + HERE + (False,), [], None, '^$')],
+    'kk': [('speech bubble', 'gfkds00.bmd', ('', (0, 0, 0), (0, 120, 30), False), [], 'gfkds00', '')],
+    'st': [('loose head', 'headb.bdl', ('', (0, 0, 0), (150, 0, 60), False), [], None, '')],
+    'vgsba': [('head', 'vgshd.bdl', ('head1',) + HERE + (False,), [('^vgsba$', 'vgshd')], None, ''),
+              ('head 2', 'vgshf.bdl', ('head1',) + HERE + (False,), [('^vgsba$', 'vgshf')], None, ''),
+              ('head 3', 'vgshn.bdl', ('head1',) + HERE + (False,), [('^vgsba$', 'vgshn')], None, ''),
+              ('pearl', 'vgspd.bdl', ('',) + HERE + (False,), [('^vgsba$', 'vgspa')], None, ''),
+              ('pearl 2', 'vgspf.bdl', ('',) + HERE + (False,), [], 'vgspa', ''),
+              ('pearl 3', 'vgspn.bdl', ('',) + HERE + (False,), [], 'vgspa', '')],
+    'ytrnd00': [('lower part', 'ywuwt00.bdl', ('',) + HERE + (False,), [('^ytrnd00$', 'ywuwt00')], None, '')],
+    'bo_ue1': [('stem', 'bo_sita1.bdl', ('',) + HERE + (False,), [('_u1$', '_s1')], 'deru_s1', '')],
+    'fn_body': [('head', 'fn_head_h.bdl', ('j_fn_gattai',) + HERE + (False,), [], None, '')],
+    'hr': [('antennas', 'h_ant.bdl', ('head',) + HERE + (False,), [], 'h_ant', '^(?!r_)'),
+           ('long antennas', 'r_ant.bdl', ('head',) + HERE + (False,), [], 'r_ant', '^r_')],
+    'phb': [('propeller', 'php.bdl', ('connecta',) + HERE + (False,), [('^b', 'p')], 'pfly', '')],
+    'shb': [('propeller', 'shp.bmd', ('connecta',) + HERE + (False,), [('^b', 'p')], 'pfly', '')],
+}
+
+# these are off until you switch them on
+OFF = 'speech bubble', 'loose head'
 
 # Link's animations are not in the file with his model
 MORE = {'link.arc': ['LkAnm.arc', 'LkD00.arc', 'LkD01.arc']}
+
+# files with a cutscene have many animations for characters whose model is in another file: a word in the name of the animation, and
+# that file. Without a word here the file is called like the word
+WHO = {'by': ['bms'], 'p1a': ['p1'], 'p1b': ['p1'], 'p1c': ['p1'], 'p2a': ['p2'], 'p2b': ['p2'], 'p2c': ['p2'], 'gn': ['gnd'], 'ganon': ['gnd'],
+       'ka': ['kamome'], 'cl': ['link'], 'tengai': ['pz'], 'dk': ['dk', 'demo_dk']}
+# the names of the actors in a scene, and the file with their model
+CAST = {'Zl1': 'zl', 'Ls1': 'ls', 'Ba1': 'ba', 'P1a': 'p1', 'P1b': 'p1', 'P1c': 'p1', 'P2a': 'p2', 'P2b': 'p2', 'P2c': 'p2', 'p_zelda': 'pz', 'Gnd': 'gnd',
+        'Md1': 'md', 'Dk': 'dk', 'Km1': 'km', 'Ym1': 'ym', 'Ym2': 'ym', 'Cb1': 'cb', 'De1': 'de', 'Jb1': 'jb', 'Hi1': 'hi', 'Tc': 'tc', 'Bms2': 'bms', 'Link': 'link'}
 
 # the space the game has for one animation of Link. Most of his moves use the smallest one
 LINK_ROOMS = 0x2400, 0x4800, 0xb400
@@ -137,9 +196,9 @@ def activate(context, obj):
 
 # ------------------------------------------------------------------------------- making things in Blender
 
-def make_picture(p):
-    data = p.png()
-    mark = '%08x' % (zlib.crc32(data) & 0xffffffff)
+def make_picture(p, double, edge, solid):
+    data = p.png(double, solid)
+    mark = '%08x%d' % (zlib.crc32(data) & 0xffffffff, edge)
     old = next((i for i in bpy.data.images if i.get('wwa_mark') == mark), None)
     if old:
         return old
@@ -151,12 +210,14 @@ def make_picture(p):
         im.pack()
         im.name = 'wwa ' + p.name
         im['wwa_mark'] = mark
+        if not NEW:
+            im.use_clamp_x = im.use_clamp_y = edge
     finally:
         os.remove(path)
     return im
 
 
-def make_material(name, im):
+def make_material(name, im, edge):
     m = bpy.data.materials.new('wwa ' + name)
     if NEW:
         m.use_nodes = True
@@ -164,7 +225,7 @@ def make_material(name, im):
         s = next((n for n in t.nodes if n.type == 'BSDF_PRINCIPLED'), None)
         if im and s:
             n = t.nodes.new('ShaderNodeTexImage')
-            n.image, n.location = im, (-300, 300)
+            n.image, n.location, n.extension = im, (-300, 300), 'EXTEND' if edge else 'REPEAT'
             t.links.new(n.outputs['Color'], s.inputs['Base Color'])
             t.links.new(n.outputs['Alpha'], s.inputs['Alpha'])
             t.nodes.active = n
@@ -177,7 +238,7 @@ def make_material(name, im):
         m.use_transparent_shadows = True
         if im:
             x = bpy.data.textures.new('wwa ' + name, 'IMAGE')
-            x.image = im
+            x.image, x.extension = im, 'EXTEND' if edge else 'REPEAT'
             slot = m.texture_slots.add()
             slot.texture, slot.texture_coords = x, 'UV'
             slot.use_map_alpha = True
@@ -193,13 +254,21 @@ def make_mesh(name, parts, faces):
         tris += [[x + at for x in t] for t in f]
         uvs.append(uv)
         mats += [x + first for x in ma]
-        for n, info in model.material:
+        for i, (n, info) in enumerate(model.material):
+            im, edge, mine = None, False, np.repeat(np.array(ma, int) == i, 3)
             try:
-                im = make_picture(model.picture(info)) if info else None
+                p = model.picture(info) if info else None
+                if p:
+                    # behind the edge of a picture the game repeats it, mirrors it, or goes on with the color of the edge
+                    past = [bool(mine.any() and np.abs(uv[mine, x] - .5).max() > .51) for x in (0, 1)]
+                    double = [past[x] and p.wrap[x] == 2 for x in (0, 1)]
+                    edge = all(p.wrap[x] == 0 or not past[x] for x in (0, 1))
+                    im = make_picture(p, double, edge, i in model.solid)
+                    uv[mine] *= [.5 if x else 1 for x in double]
             except (ValueError, IndexError):
                 im = None
             images.append(im)
-            mesh.materials.append(make_material(n, im))
+            mesh.materials.append(make_material(n, im, edge))
         at += len(model.which)
         first += len(model.material)
     mesh.from_pydata([tuple(p) for p in points.tolist()], [], tris)
@@ -220,11 +289,55 @@ def make_mesh(name, parts, faces):
     return mesh
 
 
-def make_rig(context, title, parts):
-    """The bones of a model, and its skin that hangs on them."""
-    first = parts[0][0]
+def make_helpers(context, arm, names, model):
+    """Blender can't pass on every size like the game does. These hidden bones do: for every bone one that knows its place, one
+    that takes over its turn, and one that takes over its size. The last ones move the skin."""
+    bpy.ops.object.mode_set(mode='EDIT')
+    edit, made = arm.data.edit_bones, {}
+    for n in names:
+        for k in ('place', 'turn', 'size'):
+            b = made[k, n] = edit.new('%s of %s' % (k, n))
+            b.head, b.tail = (0, 0, 0), (0, edit[n].length, 0)
+            b.matrix = edit[n].matrix
+    for n, p, alone in zip(names, model.parent, model.alone):
+        above = names[p] if p >= 0 else None
+        if above:
+            made['place', n].parent = made['size', above]
+            made['turn', n].parent = made['turn' if alone else 'size', above]
+        made['size', n].parent = made['turn', n]
+    called = {k: b.name for k, b in made.items()}
+    bpy.ops.object.mode_set(mode='OBJECT')
+    group = arm.data.collections.new('helpers') if hasattr(arm.data, 'collections') else None
+    for (k, n), name in sorted(called.items()):
+        b = arm.pose.bones[name]
+        steps = {'place': [('COPY_LOCATION', n, True)], 'turn': [('COPY_ROTATION', n, True), ('COPY_LOCATION', called['place', n], False)],
+                 'size': [('COPY_SCALE', n, True)]}[k]
+        for kind, other, own in steps:
+            c = b.constraints.new(kind)
+            c.target, c.subtarget = arm, other
+            c.owner_space = c.target_space = 'LOCAL' if own else 'POSE'
+        if group:
+            for x in list(arm.data.bones[name].collections):
+                x.unassign(arm.data.bones[name])
+            group.assign(arm.data.bones[name])
+        else:
+            arm.data.bones[name].layers = [i == 31 for i in range(32)]
+        for x in (arm.data.bones[name], b):
+            if hasattr(x, 'hide'):
+                x.hide = True
+    if group:
+        group.is_visible = False
+    arm['wwa_helpers'] = json.dumps([called['size', n] for n in names])
+
+
+def make_rig(context, title, parts, joined=None):
+    """The bones of a model, and its skin that hangs on them. joined: the same model together with its arms and wings"""
+    first = joined or parts[0][0]
     faces = [model.mesh() for model, _ in parts]
+    if title.lower() in ex.APART:
+        faces[0] = ex.only(parts[0][0], faces[0], ex.APART[title.lower()], False)
     skeleton = bn.Skeleton(first)
+    helped = skeleton.shears()
     arm = bpy.data.objects.new(title + ' bones', bpy.data.armatures.new(title + ' bones'))
     link(context, arm)
     activate(context, arm)
@@ -243,36 +356,130 @@ def make_rig(context, title, parts):
                     b.use_inherit_scale = False
     names = [b.name for b in made]
     bpy.ops.object.mode_set(mode='OBJECT')
-    arm['wwa_kind'], arm['wwa_bones'] = 'bones', json.dumps(names)
+    count = len(parts[0][0].parent)
+    arm['wwa_kind'], arm['wwa_bones'] = 'bones', json.dumps(names[:count])
+    if joined:
+        arm['wwa_limbs'] = json.dumps([[kind, [names[i] for i in joined.new[kind]]] for kind in joined.limbs])
+        for n in names:
+            if n.startswith('place of the '):       # the game knows where that is, so nobody can move it
+                b = arm.pose.bones[n]
+                b.lock_location = b.lock_rotation = b.lock_scale = (True, True, True)
+                b.lock_rotation_w = True
     if NEW:
         arm.data.display_type, arm.show_in_front = 'STICK', True
     else:
         arm.data.draw_type, arm.show_x_ray = 'STICK', True
-    points, weights = skeleton.skin(parts)
+    if helped:
+        make_helpers(context, arm, names, first)
+    make_skin(context, arm, names, title, parts, faces, *skeleton.skin(parts))
+    for kind in joined.limbs if joined else []:
+        model = joined.limbs[kind][0]
+        faces = [model.mesh()]
+        make_skin(context, arm, names, title + ' ' + kind, [(model, None)], faces, *joined.skin(kind, skeleton.joint))['wwa_limb'] = kind
+    return arm
+
+
+def make_skin(context, arm, names, title, parts, faces, points, weights):
     mesh = make_mesh(title, parts, faces)
     mesh.vertices.foreach_set('co', to_blender(points).astype(np.float32).ravel())
     skin = bpy.data.objects.new(title + ' skin', mesh)
     link(context, skin)
     # only the bones can be clicked
     skin['wwa_kind'], skin.parent, skin.hide_select = 'skin', arm, True
-    groups, same = [skin.vertex_groups.new(name=n) for n in names], {}
+    groups, same = [skin.vertex_groups.new(name=n) for n in json.loads(arm.get('wwa_helpers', '[]')) or names], {}
     for i, w in enumerate(weights):
         for j, k in w:
-            same.setdefault((j, k), []).append(i)
+            if j >= 0:
+                same.setdefault((j, k), []).append(i)
     for (j, k), v in same.items():
         groups[j].add(v, k, 'ADD')
     skin.modifiers.new('bones', 'ARMATURE').object = arm
-    return arm
+    return skin
+
+
+def limbs_of(arm):
+    """The arms and wings that are on this body: {arm or wing: names of the bones}"""
+    return dict(json.loads(arm.get('wwa_limbs', '[]')))
+
+
+def bones_of(arm):
+    """The names of all bones, in the order of the skeleton."""
+    return json.loads(arm['wwa_bones']) + [n for _, names in json.loads(arm.get('wwa_limbs', '[]')) for n in names]
+
+
+def show_limbs(arm, kinds):
+    """The game shows either the arms or the wings, and some things are only there for a few animations."""
+    for k, names in limbs_of(arm).items():
+        off = k not in kinds
+        for n in names:
+            for b in (arm.data.bones.get(n), arm.pose.bones.get(n)):
+                if hasattr(b, 'hide'):
+                    b.hide = off
+        for o in arm.children:
+            if o.get('wwa_limb') == k:
+                hide(o, off or k in json.loads(arm.get('wwa_off', '[]')))
+    arm['wwa_now'] = json.dumps(list(kinds))
+
+
+def hide(o, off):
+    o.hide_render = off
+    setattr(o, 'hide_viewport' if NEW else 'hide', off)
+
+
+def is_hidden(o):
+    return o.hide_viewport if NEW else o.hide
+
+
+def wear(context, arm, what, on):
+    """Shows or hides something the character wears or holds. It is made when it is needed for the first time."""
+    extra = next((e for e in extras_of(arm['wwa_file'], arm['wwa_model'], read_model(arm['wwa_file'], arm['wwa_model']), arm.get('wwa_head')) if e[0] == what), None)
+    skin = next((o for o in arm.children if o.get('wwa_extra') == what), None)
+    if extra and on and skin is None and what == 'body':
+        skin = next(o for o in arm.children if o.get('wwa_kind') == 'skin' and not o.get('wwa_limb') and not o.get('wwa_extra'))
+        skin['wwa_extra'] = what
+    if extra and on and skin is None:
+        skeleton, names = skeleton_of(arm), bones_of(arm)
+        parts, faces, p, w = [], [], [], []
+        for file, only, place in ex.pieces(extra[1], extra[2]):
+            model = read_model(arm['wwa_file'], file)
+            face = model.mesh()
+            if only:
+                face = ex.only(model, face, [only])
+            for piece in ex.lay(place, model, skeleton.model.joint_names, skeleton.joint):
+                a, b = ex.points(*piece, joints=skeleton.joint)
+                parts.append((model, None))
+                table = place[0] if isinstance(place, list) else place
+                faces.append(ex.only(model, face, table) if isinstance(table, dict) else face)
+                p.append(a)
+                w += b
+        skin = make_skin(context, arm, names, '%s %s' % (os.path.splitext(arm['wwa_model'])[0], what), parts, faces, np.concatenate(p), w)
+        skin['wwa_extra'] = what
+    if skin is not None:
+        hide(skin, not on)
+    elif what in limbs_of(arm):
+        off = set(json.loads(arm.get('wwa_off', '[]')))
+        arm['wwa_off'] = json.dumps(sorted(off - {what} if on else off | {what}))
+        show_limbs(arm, json.loads(arm['wwa_now']))
+
+
+def worn(arm):
+    """[(what the character can wear or hold, if you see it now)]"""
+    off = json.loads(arm.get('wwa_off', '[]'))
+    out = [(k, k not in off) for k in json.loads(arm.get('wwa_now', '[]')) if k in limbs_of(arm) and k not in LIMBS]
+    for k in json.loads(arm.get('wwa_extras', '[]')):
+        skin = next((o for o in arm.children if o.get('wwa_extra') == k), None)
+        out.append((k, skin is not None and not is_hidden(skin)))
+    return out
 
 
 def rest_of(arm):
     """How the bones really lie in Blender, in the directions of the game."""
-    return [bn.rigid(SWAP @ np.array(arm.data.bones[n].matrix_local, float)) for n in json.loads(arm['wwa_bones'])]
+    return [bn.rigid(SWAP @ np.array(arm.data.bones[n].matrix_local, float)) for n in bones_of(arm)]
 
 
 def pose_keys(arm, m, exact):
     """Gives every bone its keys. m: own matrices [bone, frame, 4, 4]"""
-    for n, a in zip(json.loads(arm['wwa_bones']), m):
+    for n, a in zip(bones_of(arm), m):
         b = arm.pose.bones[n]
         b.rotation_mode = 'QUATERNION'
         size, turn, place = bn.apart(a)
@@ -280,18 +487,23 @@ def pose_keys(arm, m, exact):
         # every bone has a key for its place, so moving it later doesn't change the frames before
         keys(b, 'location', place if np.abs(place).max() > .01 else place * 0, .01, 0, arm)
         if np.abs(size - 1).max() > .001:
-            keys(b, 'scale', size, .001, 0, arm)
+            keys(b, 'scale', size, exact * 1.8, 0, arm)
         else:
             b.scale = 1, 1, 1
 
 
-def read_pose(context, arm, frames):
-    """Where all bones are at these frames, with everything that pulls at them: [frame, bone, 4, 4]"""
-    scene, names, old = context.scene, json.loads(arm['wwa_bones']), context.scene.frame_current
+def read_pose(context, arm, frames, own=None):
+    """Where all bones are at these frames, with everything that pulls at them: [frame, bone, 4, 4]. own: a list that gets how
+    every bone moves by itself, in the same way."""
+    scene, names, old = context.scene, bones_of(arm), context.scene.frame_current
     gone = [n for n in names if n not in arm.data.bones]
     if gone:
         raise Oops('the bone "%s" is gone. The game needs all of them, with their old names' % gone[0])
+    bones, names = names, json.loads(arm.get('wwa_helpers', '[]')) or names
     out = np.empty((len(frames), len(names), 4, 4))
+    # if something else moves a bone, its own movement says nothing
+    free = [not len(arm.pose.bones[n].constraints) for n in bones]
+    alone = np.full((len(frames), len(bones), 4, 4), np.nan)
     rest = arm.data.pose_position
     arm.data.pose_position = 'POSE'
     try:
@@ -300,9 +512,14 @@ def read_pose(context, arm, frames):
             a = arm.evaluated_get(context.evaluated_depsgraph_get()) if NEW else arm
             for i, n in enumerate(names):
                 out[k, i] = SWAP @ np.array(a.pose.bones[n].matrix, float)
+            for i, n in enumerate(bones) if own is not None else ():
+                if free[i]:
+                    alone[k, i] = np.array(a.pose.bones[n].matrix_basis, float)
     finally:
         arm.data.pose_position = rest
         scene.frame_set(old)
+    if own is not None:
+        own.append(alone)
     return out
 
 
@@ -402,8 +619,18 @@ def models_in(path):
     return sorted(f['name'] for f in open_arc(path).real() if f['name'].lower()[-4:] in ('.bdl', '.bmd'))
 
 
+# unpacking takes long, so models stay in here until their file changes
+READ = {}
+
+
 def read_model(path, name):
-    b = file_in(open_arc(path), name) if is_arc(path) else fs.unpack_yaz0(fs.read(path))
+    now = os.stat(path) if os.path.isfile(path) else None
+    key = path, name.lower(), now and (now.st_mtime, now.st_size)
+    if key not in READ:
+        if len(READ) > 99:
+            READ.clear()
+        READ[key] = file_in(open_arc(path), name) if is_arc(path) else fs.unpack_yaz0(fs.read(path))
+    b = READ[key]
     if not b:
         raise Oops('the model %s is not in %s' % (name, os.path.basename(path)))
     try:
@@ -413,14 +640,247 @@ def read_model(path, name):
 
 
 def parts_of(path, name):
-    """The model, and its head if that is another file: [(model, joint it hangs on)]"""
+    """The model, and the parts of it that are other files: [(model, joint it hangs on)]"""
     out = [(read_model(path, name), None)]
-    head = HEADS.get(name.lower())
-    if head and is_arc(path):
-        on = next((i for i, n in enumerate(out[0][0].joint_names) if 'head' in n.lower()), None)
-        if on is not None and head in [n.lower() for n in models_in(path)]:
-            out.append((read_model(path, head), on))
+    if not is_arc(path):
+        return out
+    body, others = os.path.splitext(name)[0].lower(), models_in(path)
+    joints = [(n or '').lower() for n in out[0][0].joint_names]
+    if body == 'st':        # the skeleton knight has no skin at all, every bone has its own file
+        return out + [(read_model(path, 'st_' + n + '.bdl'), i) for i, n in enumerate(joints) if 'st_' + n + '.bdl' in [o.lower() for o in others]]
     return out
+
+
+def extras_of(path, name, model, head):
+    """Everything without its own animations that this character can wear or hold: [[what it is, the file, where, if you see it
+    from the start]]. head: the head is there already, with its own bones."""
+    body, there = os.path.splitext(name)[0].lower(), {n.lower(): n for n in models_in(path)} if is_arc(path) else {}
+    out = [[k, [there[f.partition(':')[0]] + ''.join(f.partition(':')[1:]) for f in files.split()], place, seen]
+           for k, files, place, seen in ex.EXTRAS.get(body, []) if all(f.partition(':')[0] in there for f in files.split())]
+    used, counts = {f.partition(':')[0].lower() for _, files, _, _ in ex.EXTRAS.get(body, []) for f in files.split()}, joints_in(path)
+    for n in sorted(counts):
+        # the same body in another look
+        if n != name and len(model.parent) == counts[n] > 1 and n.lower() not in used and not any(x[0] == n.lower() for x in items_of(name).values()):
+            m = read_model(path, n)
+            if m.joint_names == model.joint_names and all(np.abs(np.array(a, float) - np.array(b, float)).max() < .01 for a, b in zip(m.rest, model.rest)):
+                out.append(['body %d' % (2 + sum(e[0].startswith('body ') for e in out)), [n], 'same', False])
+    if any(e[0] == 'body 2' for e in out):
+        out.insert(0, ['body', [], 'same', True])
+    first, on = head_of(path, name, model) if there else (None, None)
+    if first:
+        heads = [first] + [n for n in models_in(path) if n != first and re.match(HEADS[body], n, re.I)]
+        for i, n in enumerate(heads[1:] if head else heads, 1 + bool(head)):
+            out.append(['head %d' % i if i > 1 else 'head', [n], (on, ex.HERE), i == 1])
+    # the ones of a kind replace each other, so only one of them is there
+    seen = set()
+    for e in out:
+        e[3], _ = e[3] and kind_of(e[0]) not in seen, seen.add(kind_of(e[0])) if e[3] else None
+    return out
+
+
+def kind_of(what):
+    """Someone has only one head and one hat. "head 2" is another one."""
+    return re.sub(r' \d+$', '', what)
+
+
+def head_of(path, name, model):
+    """The file with the head of this model, and the joint it hangs on, or (None, None)"""
+    body = os.path.splitext(name)[0].lower()
+    head = next((n for n in models_in(path) if body in HEADS and re.match(HEADS[body], n, re.I)), None)
+    on = next((i for i, n in enumerate(model.joint_names) if HEAD_BONES.get(body, 'head') in (n or '').lower()), None)
+    return (head, on) if head and on is not None else (None, None)
+
+
+LIMBS = 'arm', 'wing'
+WORDS = {'arm': 'arms', 'wing': 'wings'}
+MANY = 'arm', 'wing', 'leaves', 'antennas', 'long antennas'
+
+
+def items_of(model):
+    """What the game puts on this character: {kind: (model, place, names, the one without a name, when)}"""
+    return {x[0]: x[1:6] for x in ITEMS.get(os.path.splitext(model)[0].lower(), [])}
+
+
+def joined_of(path, name, body):
+    """The body together with everything of the file that hangs on it and has its own animations, or None."""
+    if not is_arc(path):
+        return None
+    base, end = os.path.splitext(name)
+    there, moves = {n.lower(): n for n in models_in(path)}, moves_in(path)
+    limbs = [(k, read_model(path, there[(base + k + end).lower()]), None) for k in LIMBS if (base + k + end).lower() in there]
+    head, on = head_of(path, name, body)
+    if head:
+        model, start = read_model(path, head), head_start(head)
+        # the hair of some heads has its own animations
+        if any(m[0].lower().startswith(start) and m[3] == len(model.parent) for m in moves):
+            limbs.append(('head', model, (body.joint_names[on].lower(),) + HERE + (False,)))
+    try:
+        joined = bn.Together(body, limbs) if limbs else None
+    except ValueError:
+        joined, limbs = None, []
+    for kind, (file, place, _, _, _) in sorted(items_of(name).items()):
+        if file in there:
+            more = limbs + [(kind, read_model(path, there[file]), place)]
+            try:
+                joined, limbs = bn.Together(body, more), more
+            except (ValueError, StopIteration):
+                continue
+    return joined
+
+
+def head_start(head):
+    """How the names of the animations of this head start: bmhead01.bdl and bmhead01_talk01, sa01_head.bdl and sa01head_talk01"""
+    return os.path.splitext(head)[0].lower().replace('_', '') + '_'
+
+
+def partner(arm, name, kind):
+    """The game finds the movement of the arms or wings by its name: bm02_talk01 and bmarm02_talk01. One with a name of
+    your own gets the word behind it."""
+    title, body = os.path.splitext(name)[0], os.path.splitext(arm['wwa_model'])[0]
+    if kind in items_of(arm['wwa_model']):
+        for a, b in items_of(arm['wwa_model'])[kind][2]:
+            if re.search(a, title, re.I):
+                return re.sub(a, b, title, flags=re.I) + '.bck'
+        return '%s_%s.bck' % (title, kind.replace(' ', '_'))
+    m = re.match('^(%s)(\\d*_.*)$' % re.escape(body), name, re.I)
+    if m and kind == 'head':
+        return arm['wwa_head'] + m.group(2)[1:] if m.group(2)[0] == '_' else m.group(1) + 'head' + m.group(2)
+    return m.group(1) + kind + m.group(2) if m else '%s_%s.bck' % (title, kind)
+
+
+def names_of(path):
+    """All files that can be used together with an animation: {small letters: name}"""
+    if not is_arc(path):
+        return {n.lower(): n for n in os.listdir(os.path.dirname(path) or '.')}
+    there = {f['name'].lower(): f['name'] for f in open_arc(path).real()}
+    there.update({n.lower(): n for n in saved_moves(path)})
+    return there
+
+
+def partners(arm, path, name, there=None):
+    """What plays along with a movement of the body: {kind: (its name, if it is only for this one)}. A thing that is there but
+    has no movement has no name."""
+    there = names_of(path) if there is None else there
+    out, limbs, items = {}, limbs_of(arm), items_of(arm['wwa_model'])
+    for k in LIMBS:
+        n = partner(arm, name, k)
+        if k in limbs and n.lower() in there and not out:
+            out[k] = there[n.lower()], True
+    for k in [x for x in limbs if x not in LIMBS]:
+        n = partner(arm, name, k).lower()
+        if n in there and n != name.lower():
+            out[k] = there[n], True
+        elif k in items:
+            other, when = items[k][3:]
+            if re.search(when, os.path.splitext(name)[0], re.I):
+                out[k] = there.get('%s.bck' % other), False
+        else:
+            # some movements have none for the head. Then the head does what it does when the character waits
+            wait = arm['wwa_head'] + 'wait01.bck'
+            if wait in there and re.match('^%s\\d*_' % re.escape(os.path.splitext(arm['wwa_model'])[0]), name, re.I):
+                out[k] = there[wait], False
+    return out
+
+
+def alone_of(arm, joints, name):
+    """The kind of thing a movement is made for, if it isn't one of the body, or None."""
+    sizes, items, title = json.loads(arm.get('wwa_sizes', '{}')), items_of(arm['wwa_model']), name.lower()
+    base = os.path.splitext(arm['wwa_model'])[0].lower()
+    starts = {x[0]: x[6] for x in ITEMS.get(base, []) if len(x) > 6}
+    for k, n in sizes.items():
+        if n == joints and (title.startswith(starts[k]) if k in starts else k in items or title.startswith(arm['wwa_head'] if k == 'head' else base + k) or re.search('_%s\\.bck$' % k, title)):
+            return k
+    return None
+
+
+COUNTS = {}
+
+
+def joints_in(path):
+    """How many joints every model of the file has: {name: number}"""
+    if not is_arc(path):
+        return {}
+    now = os.stat(path)
+    key = path, now.st_mtime, now.st_size
+    if key not in COUNTS:
+        arc, out = open_arc(path), {}
+        for n in models_in(path):
+            b, p = file_in(arc, n), 32
+            while p + 10 <= len(b):
+                tag, size = struct.unpack_from('>4sI', b, p)
+                if tag == b'JNT1':
+                    out[n] = struct.unpack_from('>H', b, p + 8)[0]
+                if size < 8 or tag == b'JNT1':
+                    break
+                p += size
+        if len(COUNTS) > 20:
+            COUNTS.clear()
+        COUNTS[key] = out
+    return COUNTS[key]
+
+
+def others_of(path, name):
+    """The models of the file that are not a part of this character and nothing it wears: other characters, and things that lie
+    around or fly through the air. They stand on their own."""
+    model, there = read_model(path, name), models_in(path)
+    base, end = os.path.splitext(name.lower())
+    joined = joined_of(path, name, model)
+    mine = {name.lower()} | {base + k + end for k in LIMBS} | {x[0] for x in items_of(name).values()}
+    mine |= {f.partition(':')[0].lower() for e in extras_of(path, name, model, joined and 'head' in joined.limbs) for f in e[1]}
+    if len(parts_of(path, name)) > 1:
+        mine |= {n.lower() for n in there if n.lower().startswith(base + '_')}
+    first = head_of(path, name, model)[0]
+    # another head can have hair with more joints than the first one, and animations that are only for it
+    for n, joints in joints_in(path).items():
+        if first and n not in (first, name) and n.lower() in mine and joints != joints_in(path).get(first) and \
+                any(m[0].lower().startswith(head_start(n)) and m[3] == joints for m in moves_in(path)):
+            mine.discard(n.lower())
+    return [n for n in there if n.lower() not in mine and n != first]
+
+
+def guests_of(path):
+    """The characters of other files that have animations in this one, the one with the most first: [(their .arc, their model)].
+    They are looked for in the same folder."""
+    if not is_arc(path):
+        return []
+    folder, me = os.path.dirname(path), os.path.basename(path).lower()
+    beside = {n[:-4].lower(): os.path.join(folder, n) for n in os.listdir(folder) if n.lower().endswith('.arc') and not n.startswith('.') and n.lower() != me}
+    home = next((k[:-4] for k, v in MORE.items() if me in [n.lower() for n in v]), None)
+    mine, found, cast = set(joints_in(path).values()), {}, None
+
+    def fits(names, joints, near=0):
+        for file in names:
+            if file not in beside:
+                continue
+            good = [n for n, count in joints_in(beside[file]).items() if abs(count - joints) == near and count > 2]
+            if good:
+                # the one with the name of the file, or the biggest
+                sizes = {f['name']: len(f['data']) for f in open_arc(beside[file]).real()}
+                return beside[file], min(good, key=lambda n: (n.lower()[:-4] != file, -sizes.get(n, 0), n))
+        return None
+    for name, _, _, joints, _ in moves_in(path):
+        if joints in mine:
+            continue
+        words = [x for w in re.split(r'[_.\-]+', name[:-4].lower()) for x in (w, w.strip('0123456789')) if x]
+        files = [f for w in words for f in WHO.get(w, [w])] if not home else [home]
+        who = fits(files, joints)
+        if not who and not home:
+            if cast is None:
+                scene = b''.join(fs.unpack_yaz0(f['data']) for f in open_arc(path).real() if f['name'].lower().endswith('.stb'))
+                cast = [CAST[n] for n in sorted(CAST) if n.encode() + b'\0' in scene]
+            who = fits(cast, joints) or fits(files, joints, 1)
+        if who:
+            found[who] = found.get(who, 0) + 1
+    return sorted(found, key=lambda x: (-found[x], x))
+
+
+def neighbours(path, name, guest=None):
+    """What the list "Also in this file" shows: [[model, its file]]. guest: the file this character is a guest in."""
+    out = [[n, path] for n in others_of(path, name)]
+    for p in (guest or path,):
+        out += [[n, p] for n in models_in(p)] if guest else []
+        out += [[n, q] for q, n in guests_of(p)]
+    return [x for i, x in enumerate(out) if x != [name, path] and x not in out[:i]]
 
 
 def best_model(path, moves):
@@ -431,20 +891,19 @@ def best_model(path, moves):
                    'and then use "More animations"' % os.path.basename(path))
     if len(names) == 1:
         return names[0]
-    arc = open_arc(path)
+    arc, counts = open_arc(path), joints_in(path)
     for n in names:
-        b, p, count = file_in(arc, n), 32, 0
-        while p + 10 <= len(b):
-            tag, size = struct.unpack_from('>4sI', b, p)
-            if tag == b'JNT1':
-                count = struct.unpack_from('>H', b, p + 8)[0]
-            if size < 8 or tag == b'JNT1':
-                break
-            p += size
-        score = sum(m[3] == count for m in moves) if count > 1 else 0, count
+        b, count = file_in(arc, n), counts.get(n, 0)
+        fit = sum(m[3] == count for m in moves)
+        score = fit if count > 1 else 0, fit, count, len(b)
         if best is None or score > best[0]:
             best = score, n
-    return best[1]
+    # not the arms or wings of a character, but the body they belong to
+    body = re.sub(r'(arm|wing)(\.bdl|\.bmd)$', r'\2', best[1], flags=re.I)
+    body = body if body in names else best[1]
+    # and not a thing, but the character it hangs on
+    return next((n for n in names if n != body and (any(x[0] == body.lower() for x in items_of(n).values()) or
+                 any(body.lower() in [f.partition(':')[0] for f in e[1].split()] for e in ex.EXTRAS.get(os.path.splitext(n)[0].lower(), [])))), body)
 
 
 # ------------------------------------------------------------------------------- the model and animation that are open
@@ -468,6 +927,12 @@ def action_of(arm):
     return a if a and 'wwa_name' in a else None
 
 
+def nearly(arm, path, joints):
+    """If an animation has one joint more or less than this model, and no other model of the file has as many. The game plays them."""
+    mine = len(json.loads(arm['wwa_bones']))
+    return path in (arm['wwa_file'], arm.get('wwa_guest')) and mine > 2 and abs(joints - mine) == 1 and joints not in joints_in(path).values()
+
+
 def fill_list(arm):
     """Reads the list of animations again. Gives how many there are for other models."""
     mine, other = len(json.loads(arm['wwa_bones'])), 0
@@ -476,14 +941,19 @@ def fill_list(arm):
     for path in json.loads(arm['wwa_sources']):
         try:
             found = moves_in(path)
+            there = names_of(path) if limbs_of(arm) else {}
         except (Oops, OSError):
             continue
+        # what plays along with a movement of the body has no line of its own
+        along = {n.lower() for m in found if m[3] == mine for n, only in partners(arm, path, m[0], there).values() if only} if limbs_of(arm) else ()
         for name, p, own, joints, length in found:
-            if joints != mine:
+            if joints != mine and name.lower() in along:
+                continue
+            if joints != mine and not alone_of(arm, joints, name) and not nearly(arm, p, joints):
                 other += 1
                 continue
             m = arm.wwa_moves.add()
-            m.name, m.path, m.own, m.length = name, p, own, length
+            m.name, m.path, m.own, m.length, m.joints = name, p, own, length, joints
     arm.wwa_index = next((i for i, m in enumerate(arm.wwa_moves) if m.name == now), 0)
     return other
 
@@ -545,14 +1015,24 @@ def use_action(context, arm, action):
     # since Blender 4.4 an action has slots
     if getattr(data, 'action_slot', 1) is None and len(data.action_suitable_slots):
         data.action_slot = data.action_suitable_slots[0]
+    show_limbs(arm, limbs_in(action))
     for b in arm.pose.bones:
         b.rotation_mode = 'QUATERNION'
         b.location, b.rotation_quaternion, b.scale = (0, 0, 0), (1, 0, 0, 0), (1, 1, 1)
 
 
-def new_action(context, arm, name, path, m, exact, length, loop, sounds, base):
+def limbs_in(action):
+    """What plays along with this animation: {kind: [its name, if it is only for this one, the file]}"""
+    return json.loads(action.get('wwa_limbs', '{}')) if action else {}
+
+
+def new_action(context, arm, name, path, m, exact, length, loop, sounds, base, limbs=None, alone=None):
     a = bpy.data.actions.new(name)
     a.use_fake_user = True
+    if limbs:
+        a['wwa_limbs'] = json.dumps(limbs)
+    if alone:
+        a['wwa_alone'] = alone
     use_action(context, arm, a)
     pose_keys(arm, m, exact)
     a['wwa_name'], a['wwa_path'], a['wwa_rig'] = name, path, arm['wwa_model']
@@ -565,9 +1045,13 @@ def new_action(context, arm, name, path, m, exact, length, loop, sounds, base):
 
 def skeleton_of(arm):
     model = read_model(arm['wwa_file'], arm['wwa_model'])
-    if len(model.parent) != len(json.loads(arm['wwa_bones'])):
+    if limbs_of(arm):
+        model = joined_of(arm['wwa_file'], arm['wwa_model'], model) or model
+    if len(model.parent) != len(bones_of(arm)):
         raise Oops('the model in %s changed since you opened it. Please open it again' % os.path.basename(arm['wwa_file']))
-    return bn.Skeleton(model)
+    skeleton = bn.Skeleton(model)
+    skeleton.helped = 'wwa_helpers' in arm
+    return skeleton
 
 
 def play_mode(context, arm):
@@ -576,13 +1060,37 @@ def play_mode(context, arm):
     bpy.ops.object.mode_set(mode='POSE')
 
 
-def add_model(context, path, name, sources):
-    parts = parts_of(path, name)
+def first_limbs(arm):
+    """What you see on a character without an animation: the arms and not the wings, and what is always there."""
+    limbs, items = limbs_of(arm), items_of(arm['wwa_model'])
+    return [k for k in LIMBS if k in limbs][:1] + [k for k in limbs if k not in LIMBS and (k not in items or not items[k][4])]
+
+
+def add_model(context, path, name, sources, guest=None):
+    """guest: another file with animations for this model"""
+    joined, parts = joined_of(path, name, read_model(path, name)), parts_of(path, name)
+    head = joined and 'head' in joined.limbs
     if context.object:
         move_mode(context, 'OBJECT')
     right = max([o.location[0] + o.get('wwa_wide', 0) for o in rigs(context.scene)] or [None], key=lambda x: x if x is not None else 0)
-    arm = make_rig(context, os.path.splitext(name)[0], parts)
+    arm = make_rig(context, os.path.splitext(name)[0], parts, joined)
     arm['wwa_file'], arm['wwa_model'], arm['wwa_sources'] = path, name, json.dumps(sources)
+    limbs = list(joined.limbs) if joined else []
+    arm['wwa_off'] = json.dumps([k for k in limbs if k in OFF or kind_of(k) != k and kind_of(k) in limbs])
+    if joined:
+        arm['wwa_sizes'] = json.dumps({k: joined.size(k) for k in joined.limbs})
+        if head and 'head' not in items_of(name):
+            arm['wwa_head'] = head_start(head_of(path, name, parts[0][0])[0])
+    show_limbs(arm, first_limbs(arm))
+    extras = extras_of(path, name, parts[0][0], arm.get('wwa_head'))
+    arm['wwa_extras'] = json.dumps([e[0] for e in extras])
+    if guest:
+        arm['wwa_guest'] = guest
+    arm['wwa_others'] = json.dumps(neighbours(path, name, guest))
+    for e in extras:
+        if e[3]:
+            wear(context, arm, e[0], True)
+    activate(context, arm)
     p = parts[0][0].pose()
     wide = float(max(np.abs(p[:, 0]).max() * 1.5, 10)) if len(p) else 50
     arm['wwa_wide'] = wide
@@ -606,19 +1114,19 @@ def new_file(path):
     return os.path.join(own_folder(path), 'new', os.path.basename(path))
 
 
-def into_arc(path, name, data, force):
-    """The .arc with all your animations in it. Gives (the .arc or None, what to tell)."""
+def into_arc(path, new, force):
+    """The .arc with all your animations in it. new: {name: bytes}. Gives (the .arc or None, what to tell)."""
     arc, out, notes = open_arc(path), new_file(path), []
     before = {f['name'].lower() for f in open_arc(out).real()} if os.path.isfile(out) else set()
     there = {f['name'].lower() for f in arc.real()}
     # in the files of cutscenes the game looks for a movement by its name or number, everywhere else by its place in the list
     free = re.match(r'demo\d+\.arc$', os.path.basename(path), re.I)
-    put, every = False, {n: b for n, b in saved_moves(path).items() if n.lower() != name.lower()}
-    every[name] = data
+    put, every = False, {n: b for n, b in saved_moves(path).items() if n.lower() not in [x.lower() for x in new]}
+    every.update(new)
     for n in sorted(every):
-        now = n == name
+        now = n in new
         if n.lower() not in there and not (free or force and now or n.lower() in before or not arc.moves_others('bck')):
-            if now:
+            if now and not notes:
                 notes.append('%s is not in the .arc, because %s has no animation with this name, and a new one would break the others. '
                              'Use the name of the one you want to replace' % (n, os.path.basename(path)))
             continue
@@ -668,6 +1176,37 @@ def link_room(path, name):
     return next((x for x in LINK_ROOMS if old is None or len(old) <= x), LINK_ROOMS[-1])
 
 
+def save_limb(arm, path, name, joined, limb, numbers, old, own, end, action, base):
+    """The movement of the arms, the head or a thing, that is a file of its own: ({name: bytes}, warnings). Nothing if it is still the same."""
+    there, word = partners(arm, path, name), WORDS.get(limb, limb)
+    size, turn, place, same = joined.split(limb, numbers, numbers[3], old if own else None, end)
+    mine = [i for _, i in joined.mine(limb)]
+    still = all((i, k) in numbers[3] for i in mine for k in range(3))
+    title, alone = there.get(limb, (None, True))
+    new = not any(m.name.lower() == name.lower() for m in arm.wwa_moves)
+    if new and not alone:       # a new one gets its own file, and doesn't touch the one that others share
+        title, alone = None, True
+    if limb not in LIMBS:
+        # without something to compare it with, only what moves says something
+        moves = not still if base and base.length == end else not old and any(np.ptp(x[:, i], axis=0).max() > .01 for x in numbers[:3] for i in mine)
+        if not alone or not title and not new:
+            uses = '. It uses %s, like others do, so change the %s there' % (title, word) if title else ', so your movement of it isn\'t saved'
+            return {}, ['%s has no movement of its own for the %s%s' % (name, word, uses)] if moves else []
+        if not title and not moves and limb != 'head':
+            return {}, []
+    other = next((k for k in LIMBS if k in there and k != limb), None)
+    if limb in LIMBS and other:
+        return {}, ['In %s the game shows the %s, so your movement of the %s is not used there' % (name, WORDS[other], word)]
+    loop = int(action.wwa_loop)
+    if old and own and base and loop == base.loop:
+        loop = old.loop         # a few play in another way than the body
+    was = limbs_in(action)[limb][0]
+    if still and old and own and title and title.lower() == was.lower() and loop == old.loop and old.length == end:
+        return {}, []
+    title = title or partner(arm, name, limb)
+    return {title: bn.pack_bck(size, turn, place, loop, bn.Skeleton(joined.limbs[limb][0]).exact(), old.sound if old and own else None, same)}, []
+
+
 def save_move(context, arm, title, where, force, backup=True):
     """Writes the .bck and the new .arc. where: copy, game or bck. Gives (what to tell, is it a warning)."""
     action, scene = settle(context, arm), context.scene
@@ -684,19 +1223,48 @@ def save_move(context, arm, title, where, force, backup=True):
         raise Oops('this animation has no keys. Turn some bones and press I')
     sounds = [(f, n, bytes.fromhex(rest)) for f, n, rest in sounds_now(scene, action)]
     kind = base.sound[0] if base and base.sound else 0xc00
-    numbers = skeleton.from_bones(read_pose(context, arm, range(length + 1)), rest_of(arm), base)
+    joined, others, last, single = limbs_of(arm) and skeleton.model, [], length, action.get('wwa_alone')
+    if single and any(m.name.lower() == name.lower() and m.path == path and not alone_of(arm, m.joints, m.name) for m in arm.wwa_moves):
+        raise Oops('%s is an animation of the whole character, and this one is only for the %s. Take another name' % (name, WORDS.get(single, single)))
+    for k, (_, own, b) in sorted(limbs_in(action).items()) if joined and not single else []:
+        old = models.Movement(base64.b64decode(b)) if b else None
+        # a few of them are longer or shorter than the movement of the body
+        end = old.length if old and own and base and base.length == length else length
+        others.append((k, old, own, end))
+        last = max(last, end)
+    both = joined.movement(base, [(k, old, own) for k, old, own, _ in others if old]) if joined and base and not single else base
+    if single:
+        both = joined.movement(bn.Pose(joined, still_pose(arm, path), length), [(single, base, True)] if base else [])
+    own = []
+    numbers = skeleton.from_bones(read_pose(context, arm, range(last + 1), own), rest_of(arm), both, own[0])
+    arms, warn = {}, []
     try:
+        if single:
+            if base and base.length == length and any((i, k) not in numbers[3] for i in range(joined.count) for k in range(3)):
+                warn.append('This animation is only for the %s, so what you changed on the rest of the character isn\'t saved' % WORDS.get(single, single))
+            numbers = joined.split(single, numbers, numbers[3], base, length)
+            skeleton = bn.Skeleton(joined.limbs[single][0])
+        elif joined:
+            for k, old, own, end in others:
+                more, w = save_limb(arm, path, name, joined, k, numbers, old, own, end, action, base)
+                arms.update(more)
+                warn += w
+            numbers = tuple(x[:length + 1, :joined.count] for x in numbers[:3]) + (
+                {k: v for k, v in numbers[3].items() if k[0] < joined.count} if base and base.length == length else {},)
         data = skeleton.pack(*numbers, loop=int(action.wwa_loop), sound=(kind, sounds) if sounds or base and base.sound else None)
+        if action.get('wwa_more'):
+            data = bn.with_joints(data, read_model(arm['wwa_file'], arm['wwa_model']), base64.b64decode(action['wwa_more']))
     except (ValueError, struct.error):
         raise Oops('this animation is too long for one file. Make it shorter')
-    room, warn = link_room(path, name) if is_arc(path) else None, []
+    room = link_room(path, name) if is_arc(path) else None
     if room and len(data) > LINK_ROOMS[-1]:
         raise Oops('this animation needs %.1f KB, and the game never has more than %d KB for one animation of Link. Make it shorter' %
                    (len(data) / 1024, LINK_ROOMS[-1] // 1024))
     if room and len(data) > room:
         warn.append('It has %.1f KB, but the game may only have %d KB for this one, and then it breaks. Make it shorter or simpler' % (len(data) / 1024, room // 1024))
-    folder, file = own_folder(path), os.path.basename(path)
-    arc, more = into_arc(path, name, data, force) if where != 'bck' and is_arc(path) else (None, [])
+    folder, file, new = own_folder(path), os.path.basename(path), dict(arms)
+    new[name] = data
+    arc, more = into_arc(path, new, force) if where != 'bck' and is_arc(path) else (None, [])
     warn += more
     replaced = arc is not None and where == 'game'
     if replaced:
@@ -706,10 +1274,12 @@ def save_move(context, arm, title, where, force, backup=True):
         if not in_game(path):
             warn.append('This file is not inside of an extracted game, so copy it into yours')
     # your folder has the newest one too, but it isn't made only for a file that was replaced
-    if not replaced or any(n.lower() == name.lower() for n in saved_moves(path)):
-        if not os.path.isdir(folder):
-            os.makedirs(folder)
-        fs.write(os.path.join(folder, name), data)
+    mine = [n.lower() for n in saved_moves(path)]
+    for n in sorted(new):
+        if not replaced or n.lower() in mine:
+            if not os.path.isdir(folder):
+                os.makedirs(folder)
+            fs.write(os.path.join(folder, n), new[n])
     if not replaced and arc is not None:
         out = new_file(path)
         if not os.path.isdir(os.path.dirname(out)):
@@ -723,7 +1293,7 @@ def save_move(context, arm, title, where, force, backup=True):
     enter(scene, action)
     fill_list(arm)
     arm.wwa_index = next((i for i, m in enumerate(arm.wwa_moves) if m.name == name and m.path == path), arm.wwa_index)
-    said = 'Saved %s, %d frames, %.1f KB. ' % (name, length, len(data) / 1024.) + said
+    said = 'Saved %s, %d frames, %.1f KB. ' % (' and '.join([name] + sorted(arms)), length, sum(len(x) for x in new.values()) / 1024.) + said
     return said + ''.join('. ' + w for w in warn), bool(warn)
 
 
@@ -763,6 +1333,7 @@ class WWA_Move(bpy.types.PropertyGroup):
     path = StringProperty()
     own = BoolProperty()
     length = IntProperty()
+    joints = IntProperty()
 
 
 class WWA_UL_moves(bpy.types.UIList):
@@ -775,6 +1346,13 @@ class WWA_UL_moves(bpy.types.UIList):
         s = r.row()
         s.alignment = 'RIGHT'
         s.label(text='%d' % item.length)
+
+
+def add_guest(context, path, name, guest):
+    """A character from another file, together with its animations in this one."""
+    folder = os.path.dirname(path)
+    more = [os.path.join(folder, n) for n in MORE.get(os.path.basename(path).lower(), [])]
+    return add_model(context, path, name, [path] + [p for p in more if os.path.isfile(p) and p != guest] + [guest], guest)
 
 
 @props
@@ -797,47 +1375,54 @@ class WWA_OT_open(Button, bpy.types.Operator):
         for n in MORE.get(os.path.basename(path).lower(), []):
             if os.path.isfile(os.path.join(folder, n)):
                 sources.append(os.path.join(folder, n))
-        moves = [m for p in sources for m in moves_in(p)]
-        arm = add_model(context, path, best_model(path, moves), sources)
+        if models_in(path):
+            arm = add_model(context, path, best_model(path, [m for p in sources for m in moves_in(p)]), sources)
+        else:
+            guests = guests_of(path)
+            if not guests:
+                best_model(path, [])        # that says what to do
+            arm = add_guest(context, guests[0][0], guests[0][1], path)
         other = fill_list(arm)
+        if arm.get('wwa_guest'):
+            arm.wwa_index = next((i for i, m in enumerate(arm.wwa_moves) if m.path == path), 0)
         play_mode(context, arm)
         if len(sources) == 1 and os.path.basename(path).lower() in MORE:
             self.kind = 'WARNING'
             return 'Opened Link, but LkAnm.arc with his animations is not in the same folder. Use "More animations" to pick it'
         return 'Opened %s with %d bones and %d animations%s' % (arm['wwa_model'], len(json.loads(arm['wwa_bones'])), len(arm.wwa_moves),
-                                                               ' (%d more are for other models)' % other if other else '')
+                                                               ' (%d more are for other models, see "Also in this file")' % other if other else '')
 
 
 # Blender forgets the words in a list if nobody else keeps them
+# lists that Blender shows have to stay in here
 LISTS = {}
-
-
-def model_items(self, context):
-    arm = rig(context)
-    if arm and LISTS.get('of') != arm['wwa_file']:
-        try:
-            LISTS['model'], LISTS['of'] = [(n, n, '') for n in models_in(arm['wwa_file'])], arm['wwa_file']
-        except (Oops, OSError):
-            LISTS['model'] = []
-    return LISTS.get('model') or [('-', 'the file is gone', '')]
 
 
 @props
 class WWA_OT_model(WithModel, bpy.types.Operator):
-    """Shows another model of the same .arc file, with its own bones and animations"""
+    """Opens this model next to the other one, with its own bones and animations"""
     bl_idname = 'wwa.model'
-    bl_label = 'Another model of this file'
-    model = EnumProperty(name='Model', items=model_items)
-
-    def invoke(self, context, event):
-        return context.window_manager.invoke_props_dialog(self)
+    bl_label = 'Open this model'
+    model = StringProperty()
+    file = StringProperty()
 
     def go(self, context):
         old = rig(context)
-        if self.model == '-':
-            raise Oops('%s isn\'t there any more' % os.path.basename(old['wwa_file']))
-        arm = add_model(context, old['wwa_file'], self.model, json.loads(old['wwa_sources']))
+        path, guest = self.file or old['wwa_file'], old.get('wwa_guest') or old['wwa_file']
+        there = next((o for o in rigs(context.scene) if o['wwa_file'] == path and o['wwa_model'] == self.model and
+                      (path == old['wwa_file'] or path == guest or o.get('wwa_guest') == guest)), None)
+        if there:
+            move_mode(context, 'OBJECT')
+            play_mode(context, there)
+            return '%s was open already. It is selected now' % self.model
+        if path == old['wwa_file']:
+            arm = add_model(context, path, self.model, json.loads(old['wwa_sources']), old.get('wwa_guest'))
+        elif path == guest:
+            arm = add_model(context, path, self.model, [path])
+        else:
+            arm = add_guest(context, path, self.model, guest)
         fill_list(arm)
+        arm.wwa_index = next((i for i, m in enumerate(arm.wwa_moves) if m.path == guest), 0)
         play_mode(context, arm)
         return 'Opened %s with %d bones and %d animations' % (self.model, len(json.loads(arm['wwa_bones'])), len(arm.wwa_moves))
 
@@ -873,29 +1458,73 @@ class WWA_OT_more(WithModel, bpy.types.Operator):
         return 'Added %d animations from %s' % (len(fit), os.path.basename(path))
 
 
+def read_move(path, name, own, original=False):
+    """The bytes of an animation: yours, the one in the file, or the one from before the file was replaced."""
+    if own and not original:
+        return fs.read(os.path.join(own_folder(path), name))
+    if not is_arc(path):
+        return fs.unpack_yaz0(fs.read(path))
+    return as_it_was(path, name) if original else file_in(open_arc(path), name)
+
+
+def still_pose(arm, path):
+    """How a character stands while only its head or a thing moves: like at the start of the animation in which it waits."""
+    mine = len(json.loads(arm['wwa_bones']))
+    for m in moves_in(path):
+        if m[3] == mine and 'wait' in m[0].lower():
+            return models.Movement(read_move(path, m[0], False))
+    return None
+
+
 def load_move(context, arm, item, original=False):
     """Reads an animation and gives it to the bones."""
     name, path = item.name, item.path
-    if item.own and not original:
-        b = fs.read(os.path.join(own_folder(path), name))
-    else:
-        b = (as_it_was if original else lambda p, n: file_in(open_arc(p), n))(path, name) if is_arc(path) else fs.unpack_yaz0(fs.read(path))
+    b = read_move(path, name, item.own, original)
     if b is None:
         raise Oops('%s is only in your own folder, the game has no original of it' % name)
     try:
         move = models.Movement(b)
     except (ValueError, IndexError, struct.error):
         raise Oops('%s can\'t be read' % name)
-    skeleton = skeleton_of(arm)
-    m = skeleton.to_bones(move, range(move.length + 1), rest_of(arm))[0]
+    more = nearly(arm, path, move.count) and not (limbs_of(arm) and alone_of(arm, move.count, name)) and b
+    if more:
+        b = bn.with_joints(b, read_model(arm['wwa_file'], arm['wwa_model']))
+        move = models.Movement(b)
+    skeleton, both, limbs, single = skeleton_of(arm), move, {}, limbs_of(arm) and alone_of(arm, move.count, name)
+    if single:
+        # only for the head or a thing. The character stands still
+        both = skeleton.model.movement(bn.Pose(skeleton.model, still_pose(arm, path), move.length), [(single, move, True)])
+        limbs = {k: ('', True, '') for k in first_limbs(arm) + [single] if single not in LIMBS or k not in LIMBS or k == single}
+    elif limbs_of(arm):
+        # the arms, the head and the things play along, with their own animations
+        there, saved, others = partners(arm, path, name), [n.lower() for n in saved_moves(path)] if is_arc(path) else [], []
+        for k, (title, only) in there.items():
+            limbs[k] = title or '', only, ''
+            if not title:
+                continue
+            b2 = read_move(path if is_arc(path) else os.path.join(os.path.dirname(path), title), title, title.lower() in saved, original)
+            try:
+                others.append((k, models.Movement(b2), only))
+                limbs[k] = title, only, base64.b64encode(b2).decode('ascii')
+            except (TypeError, ValueError, IndexError, struct.error):
+                pass
+        for k in first_limbs(arm):
+            if k == 'head' or k in LIMBS and not any(x in limbs for x in LIMBS):
+                limbs.setdefault(k, ('', True, ''))
+        both = skeleton.model.movement(move, others)
+    m = skeleton.to_bones(both, range(both.length + 1), rest_of(arm))[0]
     sounds = [[f, n, rest.hex()] for f, n, rest in (move.sound[1] if move.sound else [])]
-    return new_action(context, arm, name, path, m, skeleton.exact(), move.length, move.loop, sounds, base64.b64encode(b).decode('ascii'))
+    action = new_action(context, arm, name, path, m, skeleton.exact(), move.length, move.loop, sounds,
+                        base64.b64encode(b).decode('ascii'), limbs, single)
+    if more:
+        action['wwa_more'] = base64.b64encode(more).decode('ascii')
+    return action
 
 
 def opened(arm, item):
     """This animation, if it was opened before in this .blend file."""
     return next((a for a in bpy.data.actions if a.get('wwa_name') == item.name and a.get('wwa_path') == item.path and
-                 a.get('wwa_rig') == arm['wwa_model']), None)
+                 a.get('wwa_rig') == arm['wwa_model'] and ('wwa_limbs' in a) == bool(limbs_of(arm))), None)
 
 
 class WithItem(WithModel):
@@ -976,7 +1605,12 @@ class WWA_OT_new(WithModel, bpy.types.Operator):
             pose = Still(*[x[0] for x in skeleton.from_bones(read_pose(context, arm, [scene.frame_current]), rest)[:3]])
         m = skeleton.to_bones(pose, [0], rest)[0]
         path = target_of(arm, title + '.bck')
-        new_action(context, arm, title + '.bck', path, m, skeleton.exact(), self.length, 0, [], '')
+        limbs, there = {}, partners(arm, path, title + '.bck') if limbs_of(arm) else {}
+        now = [k for k in limbs_in(action_of(arm)) if k in LIMBS]
+        limb = ([k for k in LIMBS if k in there] or now or [k for k in LIMBS if k in limbs_of(arm)])[:1]
+        for k in limb + [x for x in limbs_of(arm) if x not in LIMBS and (x in first_limbs(arm) or x in there or x in limbs_in(action_of(arm)))]:
+            limbs[k] = '', True, ''
+        new_action(context, arm, title + '.bck', path, m, skeleton.exact(), self.length, 0, [], '', limbs)
         play_mode(context, arm)
         return 'Go to a later frame, turn some bones and press I to make a key'
 
@@ -1076,6 +1710,10 @@ class WWA_OT_save(WithMove, bpy.types.Operator):
         l.label(text='%s in %s' % ('It replaces the old one' if there else 'This name is not', file), icon='FILE_TICK' if there else 'QUESTION')
         if not there:
             l.prop(self, 'force')
+        there = partners(arm, path, name) if limbs_of(arm) else {}
+        for k in there if not action_of(arm).get('wwa_alone') else ():
+            if there[k][1]:
+                l.label(text='The %s %s saved with it, in %s' % (WORDS.get(k, k), 'are' if k in MANY else 'is', there[k][0]), icon='FILE_TICK')
         l.column(align=True).prop(self, 'where', expand=True)
         b = l.box().column()
         if self.where == 'copy':
@@ -1108,6 +1746,27 @@ class WWA_OT_save(WithMove, bpy.types.Operator):
         return said
 
 
+@props
+class WWA_OT_wear(WithModel, bpy.types.Operator):
+    """Shows or hides this. It moves along with the bone it hangs on"""
+    bl_idname = 'wwa.wear'
+    bl_label = 'Show or hide'
+    what = StringProperty()
+
+    def go(self, context):
+        arm = rig(context)
+        mode = arm.mode
+        on = not dict(worn(arm)).get(self.what)
+        move_mode(context, 'OBJECT')
+        if on:      # only one head at a time
+            for k, seen in worn(arm):
+                if seen and k != self.what and kind_of(k) == kind_of(self.what):
+                    wear(context, arm, k, False)
+        wear(context, arm, self.what, on)
+        activate(context, arm)
+        move_mode(context, mode)
+
+
 class WWA_PT_panel(bpy.types.Panel):
     bl_label = 'Animation editor'
     bl_idname = 'WWA_PT_panel'
@@ -1129,8 +1788,23 @@ class WWA_PT_panel(bpy.types.Panel):
         c = l.column(align=True)
         c.operator('wwa.new', icon='ACTION')
         c.operator('wwa.more', icon='ACTION')
-        if is_arc(arm['wwa_file']):
-            c.operator('wwa.model', icon='OUTLINER_OB_ARMATURE')
+        things = worn(arm)
+        if things:
+            b = l.box()
+            b.prop(s, 'wwa_things', icon='TRIA_DOWN' if s.wwa_things else 'TRIA_RIGHT', emboss=False)
+            c = b.column_flow(columns=2, align=True)
+            for k, seen in things if s.wwa_things else ():
+                eye = ('HIDE_OFF' if seen else 'HIDE_ON') if NEW else 'RESTRICT_VIEW_OFF' if seen else 'RESTRICT_VIEW_ON'
+                c.operator('wwa.wear', text=k, icon=eye).what = k
+        others = json.loads(arm.get('wwa_others', '[]'))
+        if others:
+            b = l.box()
+            b.prop(s, 'wwa_others', icon='TRIA_DOWN' if s.wwa_others else 'TRIA_RIGHT', emboss=False)
+            c = b.column_flow(columns=2, align=True)
+            for n, path in others if s.wwa_others else ():
+                other = '' if path == arm.get('wwa_guest', arm['wwa_file']) else ' (%s)' % os.path.basename(path)
+                b = c.operator('wwa.model', text=os.path.splitext(n)[0] + other, icon='OUTLINER_OB_ARMATURE')
+                b.model, b.file = n, path
         a = action_of(arm)
         if not a:
             return
@@ -1153,7 +1827,7 @@ class WWA_PT_panel(bpy.types.Panel):
 
 
 CLASSES = [WWA_Move, WWA_UL_moves, WWA_OT_open, WWA_OT_model, WWA_OT_more, WWA_OT_load, WWA_OT_fresh, WWA_OT_new, WWA_OT_loop,
-           WWA_OT_sound, WWA_OT_save, WWA_PT_panel]
+           WWA_OT_sound, WWA_OT_save, WWA_OT_wear, WWA_PT_panel]
 
 
 def register():
@@ -1163,10 +1837,12 @@ def register():
     bpy.types.Object.wwa_index = IntProperty()
     bpy.types.Action.wwa_loop = EnumProperty(name='Play it', items=LOOPS, default='2',
                                              description='How the game plays it. For some characters the code of the game decides this itself')
+    bpy.types.Scene.wwa_things = BoolProperty(name='What it wears and holds', default=True, description='Opens or closes this list')
+    bpy.types.Scene.wwa_others = BoolProperty(name='Also in this file', default=False, description='Opens or closes this list')
     bpy.types.Scene.wwa_now = PointerProperty(type=bpy.types.Action)
 
 
 def unregister():
-    del bpy.types.Object.wwa_moves, bpy.types.Object.wwa_index, bpy.types.Action.wwa_loop, bpy.types.Scene.wwa_now
+    del bpy.types.Object.wwa_moves, bpy.types.Object.wwa_index, bpy.types.Action.wwa_loop, bpy.types.Scene.wwa_now, bpy.types.Scene.wwa_things, bpy.types.Scene.wwa_others
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)

@@ -37,11 +37,14 @@
 ## Files with more than one model
 
 - Many .arc files have more than one model inside. The Darknut in Tn.arc, for example, has his body, armor, shield and helmets as separate models.
-- The add-on opens one of them, the one that most of the animations are made for. That's nearly always the body.
-- To see another one, press "Another model of this file" and pick it. It appears next to the first one, with its own bones and its own animations. The list always shows the animations of the model you selected.
-- Some models have no animations, like the shield of the Darknut. The code of the game attaches them to the body while you play.
-- The parts stand next to the body and not on it, so you can't see right away if a sword or a shield goes through the body. Check that in the game.
+- The add-on opens the body and puts the other parts on it, in the same place where the game puts them. You see heads, hair, hats, hands, masks, tails, weapons and bags on the character, and they move together with it.
+- Under "What it wears and holds" you can show or hide each part with one click. Some parts are hidden at first, because the character doesn't always have them, like a letter or a telescope.
+- Some parts have animations of their own, like the armor of the Darknut or the bow of Zelda. Their bones are there too. You can change both at once, and when you save, all the animations go into the same .arc.
 - For a few characters with a separate head, like the pirates or rito, the add-on puts the head on by itself.
+- The Rito, Medli and Komali have their arms and wings in the same .arc as other models. The add-on puts them on the body, and they move together with it. You can change both at once, and when you save, both animations go into the same .arc. If an animation is made for wings, you see the wings and not the arms.
+- The hair of most characters has bones in the body, so you find it there.
+- Everything else in the file is in the list "Also in this file", for example pieces that break off, effects, or other characters. Click on one, and it appears next to the first one, with its own bones and its own animations. The list always shows the animations of the model you selected.
+- The Demo files of the cutscenes have many animations for characters that are in other files, like Zelda in Zl.arc. If you open the Demo file inside of the extracted game, the add-on finds these characters in the same folder and puts them in the list "Also in this file" too. When you change one of their animations, it's saved in the Demo file, where it came from.
 
 ## How to make a new animation
 
@@ -64,7 +67,7 @@
 - Open Link.arc. His animations are in LkAnm.arc, LkD00.arc and LkD01.arc. If these files are in the same folder, the add-on finds them by itself.
 - The game often takes his legs from one animation and his upper body from another one. When he just stands there, for example, the legs come from "waits" and the arms from "wait". If you change something and don't see it in the game, that's probably why.
 - The game only has a small space in its memory for the animations of Link. The add-on tells you if yours may be too big. Then make it shorter or use fewer keys.
-- You see all of Link, with his hair and his hands. His sword, his shield and his other items are separate models that the game puts on him while you play. You can open them next to him with "Another model of this file". Only the pupils of his eyes are missing in Blender. They are still there in the game.
+- You see all of Link, with his hair and his hands. His swords, shields and items are under "What it wears and holds", and so are his other hands. The game changes his hands in many animations, for example to a fist when he holds a sword.
 
 ## How to add sounds
 
@@ -80,10 +83,10 @@
 
 ## Good to know
 
+- Some characters have hidden helper bones in Blender. They squash and stretch the model exactly like the game does. You don't need to do anything with them.
 - Bones that you don't touch keep the exact numbers they had in the game.
 - You can use your own controls, like IK or constraints. The add-on saves what you see. Just don't delete or rename the bones of the game.
 - "More animations" adds the animations of another .arc file or a single .bck file to the list. They have to be made for a model with the same number of bones.
-- Bones that get squashed very hard can look a little different in Blender, because Blender can't squash them the way the game does.
 - In some cases the code of the game decides if an animation plays once or again and again, no matter what you pick here.
 - This tool is only for the bones. Faces that change and textures that move are in other kinds of files.
 - If you made your own model, turn it into a .bdl file first, for example with [SuperBMD](https://github.com/RenolY2/SuperBMD). Then you can open it here.
