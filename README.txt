@@ -88,6 +88,19 @@ The game often takes his legs from one animation and his upper body from another
 The game only has a small space in its memory for the animations of Link, and the add-on tells you if yours may be too big. You see all of Link, with his hair and his hands. His swords, shields and items are under "What it wears and holds", and so are his other hands. The game changes his hands in many animations, for example to a fist when he holds a sword.
 
 
+How to change colors over time
+
+A .bck file moves the bones. A .brk file changes the colors of a model over time, and it can also make something appear, disappear or glow. In Demo43.arc, for example, the stone around Ganondorf is there from the start, but you can't see it until its .brk file makes it appear.
+
+Open an animation first, then pick a color animation under "Colors" in the panel and press "Change these colors". You see every color that this file moves, and its keys are in the timeline. Go to a frame, pick a color or change the alpha, and press the button next to it to make a key. Press it again to take the key away.
+
+Alpha says how much you see of something. Mostly 0 is invisible and 1 is all there, but for a few things it's the other way around, like the stone of Ganondorf. You see it right away in Blender.
+
+"Add a color" lists all the other colors of the model that you can change. "Last color frame" is where the colors end, and they can be longer or shorter than the animation. "New color animation" starts an empty one. The game only plays it if it has the name of an old one, or if a cutscene or the code of the game plays it.
+
+"Save for the game" saves the colors together with the animation. If you didn't move any bones, the .bck stays exactly the way it was. In new versions of Blender, use the Material Preview view to see a smooth fade.
+
+
 Sounds
 
 Some animations have sounds inside, like the steps of Link. You see them as markers in the timeline, and you can move or delete them there. "Add a sound" adds one of the game's own sounds at the frame you are at. Many other sounds come from the code of the game or from separate .bas files. Those are not shown and stay the way they are.
@@ -107,8 +120,6 @@ Bones that you don't touch keep the exact numbers they had in the game. You can 
 "More animations" adds the animations of another file to the list, if they are made for a model with the same number of bones.
 
 Some characters have hidden helper bones in Blender. They squash and stretch the model exactly like the game does. You don't need to do anything with them.
-
-Some models also have color animations (.brk), like the glowing Triforce on Zelda's hand. If there is one for the model, you find a "Colors" menu in the panel and can watch it together with the animation. In new versions of Blender, use the Material Preview view to see a smooth fade. This is only for looking, and saving never changes the colors.
 
 In some cases the code of the game decides if an animation plays once or again and again, no matter what you pick here.
 

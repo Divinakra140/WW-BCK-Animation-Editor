@@ -71,6 +71,19 @@
 - The game only has a small space in its memory for the animations of Link. The add-on tells you if yours may be too big. Then make it shorter or use fewer keys.
 - You see all of Link, with his hair and his hands. His swords, shields and items are under "What it wears and holds", and so are his other hands. The game changes his hands in many animations, for example to a fist when he holds a sword.
 
+## How to change colors over time
+
+- A .bck file moves the bones. A .brk file changes the colors of a model over time, and it can also make something appear, disappear or glow. In Demo43.arc, for example, the stone around Ganondorf is there from the start, but you can't see it until its .brk file makes it appear.
+- Open an animation first. Then pick a color animation under "Colors" in the panel. If one has the same name as the animation, it's picked by itself.
+- Press "Change these colors". You see every color that this file moves, and its keys are in the timeline, like the keys of the bones.
+- Go to a frame, pick a color or change the alpha, and press the button next to it to make a key. Press it again to take the key away. "Make keys by itself" also works for colors.
+- Alpha says how much you see of something. Mostly 0 is invisible and 1 is all there, but for a few things it's the other way around, like the stone of Ganondorf. You see it right away in Blender.
+- "Add a color" lists all the other colors of the model that you can change. A color can have the same name as another one with a different number, because the game mixes several colors for one material. Try them and look at the model.
+- "Last color frame" is where the colors end. They can be longer or shorter than the animation.
+- "New color animation" starts an empty one. The game only plays it if it has the name of an old one, or if a cutscene or the code of the game plays it. For cutscenes, you can do that in the text of [WW-STB-Cutscene-Editor](https://github.com/Divinakra140/WW-STB-Cutscene-Editor).
+- "Save for the game" saves the colors together with the animation. If you didn't move any bones, the .bck stays exactly the way it was.
+- In new versions of Blender, use the Material Preview view to see a smooth fade. The normal solid view shows it with small dots.
+
 ## How to add sounds
 
 - Some animations have sounds inside, like the steps of Link. You see them as markers in the timeline. Move or delete them like any other marker.
@@ -92,8 +105,7 @@
 - You can use your own controls, like IK or constraints. The add-on saves what you see. Just don't delete or rename the bones of the game.
 - "More animations" adds the animations of another .arc file or a single .bck file to the list. They have to be made for a model with the same number of bones.
 - In some cases the code of the game decides if an animation plays once or again and again, no matter what you pick here.
-- Some models also have color animations (.brk), like the glowing Triforce on Zelda's hand. If there is one for the model, you find a "Colors" menu in the panel and can watch it together with the animation. In new versions of Blender, use the Material Preview view to see a smooth fade. This is only for looking, and saving never changes the colors.
-- This tool only edits the bones. Faces that change and textures that move are in other kinds of files.
+- This tool edits bones and colors. Faces that change and textures that move are in other kinds of files.
 - If you made your own model, turn it into a .bdl file first, for example with [SuperBMD](https://github.com/RenolY2/SuperBMD). Then you can open it here.
 
 ## License

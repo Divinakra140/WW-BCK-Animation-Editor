@@ -11,6 +11,7 @@ bl_info = {
 }
 
 import base64
+import collections
 import hashlib
 import json
 import math
@@ -23,7 +24,7 @@ import zlib
 import bpy
 import numpy as np
 from bpy.app.handlers import persistent
-from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatProperty, IntProperty, PointerProperty, StringProperty
+from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty, PointerProperty, StringProperty
 from mathutils import Matrix
 
 from . import bones as bn
@@ -970,16 +971,20 @@ PAINTS, PAINTED = {}, {}
 
 def colors_in(path):
     """All color movements (.brk) of a file: {name: movement}"""
-    now = os.stat(path) if is_arc(path) and os.path.isfile(path) else None
-    if not now:
+    if not is_arc(path) or not os.path.isfile(path):
         return {}
-    key = path, now.st_mtime, now.st_size
+    own = own_folder(path)
+    mine = [os.path.join(own, n) for n in sorted(os.listdir(own)) if n.lower().endswith('.brk') and not n.startswith('.')] if os.path.isdir(own) else []
+    key = tuple((p, os.stat(p).st_mtime, os.stat(p).st_size) for p in [path] + mine)
     if key not in PAINTS:
         out = PAINTS[key] = {}
-        for f in open_arc(path).real():
-            if f['name'].lower().endswith('.brk'):
+        for name, b in [(f['name'], f['data']) for f in open_arc(path).real()] + [(os.path.basename(p), fs.read(p)) for p in mine]:
+            if name.lower().endswith('.brk'):
                 try:
-                    out[f['name']] = cl.Colors(fs.unpack_yaz0(f['data']))
+                    b = fs.unpack_yaz0(b)
+                    m = cl.Colors(b)
+                    m.bytes = b
+                    out[next((n for n in out if n.lower() == name.lower()), name)] = m
                 except (ValueError, IndexError, struct.error):
                     pass
     return PAINTS[key]
@@ -993,6 +998,8 @@ def find_colors(arm):
             out += [[n, path] for n, m in sorted(colors_in(path).items()) if pt.names_in(m, model)]
         except (Oops, OSError):
             pass
+        out += [[a['wwa_brk'], path] for a in bpy.data.actions if a.get('wwa_brk') and a.get('wwa_path') == path and a.get('wwa_rig') == arm['wwa_model'] and
+                [a['wwa_brk'], path] not in out]            # new ones that were not saved yet
     return out
 
 
@@ -1004,7 +1011,8 @@ def color_of(arm, action):
     return next((x for x in there if x[0].lower() == now.lower()), None)
 
 
-def show_colors(scene):
+def show_colors(scene, live=False):
+    """live: shows what you just picked, also without a key"""
     for arm in rigs(scene):
         if arm.get('wwa_colors', '[]') == '[]':
             continue
@@ -1012,25 +1020,54 @@ def show_colors(scene):
         if skin is None or skin.type != 'MESH' or skin.mode == 'EDIT':
             continue
         pick = color_of(arm, action_of(arm))
-        m = colors_in(pick[1]).get(pick[0]) if pick else None
+        edit = edit_of(arm, pick)
+        use_colors(arm, edit)
+        m = Edited(arm, edit, live) if edit else colors_in(pick[1]).get(pick[0]) if pick else None
         f = max(scene.frame_current, 0)
         if m:
             f = f % max(m.length, 1) if m.loop == 2 else min(f, m.length)
-        now = pt.SESSION + repr((pick, f if m else 0))
-        if skin.data.get('ww_color') == now or not m and 'ww_color' not in skin.data:
+        if edit:
+            SEEN[arm.data.name] = line_values(arm, scene)
+        now, key = repr((pick, sorted((k, sorted(v.items())) for k, v in m.at(f).items()) if edit else f if m else 0)), 'mesh ' + skin.data.name
+        if pt.LAST.get(key) == now or not m and 'ww_color' not in skin.data:
             continue
-        key = arm['wwa_file'], arm['wwa_model']
-        if key not in PAINTED:
-            PAINTED[key] = read_model(*key)
-        skin.data['ww_color'] = now
-        pt.paint(skin.data, PAINTED[key], 0, m, f)
+        skin.data['ww_color'], pt.LAST[key] = 1, now
+        pt.paint(skin.data, painted_model(arm), 0, m, f)
 
 
+def line_values(arm, scene):
+    """What the keys say at this frame, and what the colors are"""
+    return ([round(f.evaluate(scene.frame_current), 4) for f in curves_of(arm.data)],
+            [round(x, 4) for t in arm.data.wwa_tints for x in list(t.color) + [t.alpha]])
+
+
+@persistent
 def on_frame(scene, *_):
     try:
         show_colors(scene)
     except (Oops, OSError):
         pass
+
+
+@persistent
+def on_change(*_):
+    """When you move a color key or undo something, you see it right away."""
+    scene = bpy.context.scene
+    if BUSY or not SEEN or not scene:
+        return
+    for arm in rigs(scene):
+        if arm.data.name in SEEN:
+            old, new = SEEN[arm.data.name], line_values(arm, scene)
+            if old != new:
+                SEEN[arm.data.name] = new
+                try:
+                    show_colors(scene, old[0] == new[0])
+                except (Oops, OSError):
+                    pass
+
+
+def changes():
+    return bpy.app.handlers.depsgraph_update_post if NEW else bpy.app.handlers.scene_update_post
 
 
 def frames():
@@ -1040,7 +1077,277 @@ def frames():
 
 @persistent
 def on_load(*_):
+    pt.LAST.clear()
     PAINTED.clear()
+    CHOICES.clear()
+    SEEN.clear()
+
+
+# ------------------------------------------------------------------------------- changing colors
+
+# not empty while the add-on writes the colors itself, and what the color keys said the last time
+BUSY, SEEN = [], {}
+CHOICES = {}
+
+
+def edit_of(arm, pick):
+    """The keys of a color animation that you are changing, or None."""
+    return next((a for a in bpy.data.actions if a.get('wwa_brk') == pick[0] and a.get('wwa_path') == pick[1] and
+                 a.get('wwa_rig') == arm['wwa_model']), None) if pick else None
+
+
+def colors_now(arm):
+    """The color animation you are changing right now, or None."""
+    return edit_of(arm, color_of(arm, action_of(arm))) if arm and action_of(arm) else None
+
+
+class Edited:
+    """The color keys in Blender, used like a .brk."""
+
+    def __init__(self, arm, action, live=False):
+        self.length, self.loop, self.live = action.wwa_end, int(action.wwa_loop), live
+        self.tints = arm.data.wwa_tints
+        self.curves = {(f.data_path, f.array_index): f for f in curves_of(arm.data)}
+
+    def curve(self, i, c):
+        return self.curves.get(('wwa_tints[%d].%s' % (i, 'color' if c < 3 else 'alpha'), c % 3))
+
+    def value(self, i, c, f):
+        """From 0 to 255. c: red, green, blue or alpha"""
+        line, t = None if self.live else self.curve(i, c), self.tints[i]
+        v = 255 * (line.evaluate(f) if line else t.color[c] if c < 3 else t.alpha)
+        low, high = cl.used_by(t.kind)
+        return min(max(v, low), high)
+
+    def at(self, f):
+        out = {}
+        for i, t in enumerate(self.tints):
+            out.setdefault(t.material, {})[t.kind, t.number] = tuple(int(round(self.value(i, c, f))) for c in range(4))
+        return out
+
+    def keyed(self, i, what, f):
+        """(is there a key at this frame, does what you see still need one)"""
+        t, cs = self.tints[i], range(3) if what == 'color' else (3,)
+        lines = [(self.curve(i, c), t.color[c] if c < 3 else t.alpha) for c in cs]
+        return any(k.co[0] == f for l, _ in lines if l for k in l.keyframe_points), any(l is None or abs(l.evaluate(f) - v) > .002 for l, v in lines)
+
+
+def write_line(line, points):
+    """Gives a curve the keys of a .brk: [(frame, number, slope before, slope after)]"""
+    line.keyframe_points.add(len(points) - len(line.keyframe_points))
+    for i, (p, (t, v, before, after)) in enumerate(zip(line.keyframe_points, points)):
+        left = (t - points[i - 1][0]) / 3 if i else 1
+        right = (points[i + 1][0] - t) / 3 if i + 1 < len(points) else 1
+        p.co = t, v / 255
+        p.handle_left_type = p.handle_right_type = 'FREE'
+        p.handle_left, p.handle_right = (t - left, (v - before * left) / 255), (t + right, (v + after * right) / 255)
+        p.interpolation = 'BEZIER'
+    line.update()
+
+
+def use_colors(arm, action):
+    """The color keys belong to the bones of the model, so you see them in the timeline together with the others."""
+    data, now = arm.data, arm.data.animation_data.action if arm.data.animation_data else None
+    if now == action and (action is None or len(data.wwa_tints) == len(json.loads(action['wwa_rows']))):
+        return
+    BUSY.append(1)
+    try:
+        there = data.animation_data or data.animation_data_create()
+        there.action = action
+        if action and getattr(there, 'action_slot', 1) is None and len(there.action_suitable_slots):
+            there.action_slot = there.action_suitable_slots[0]
+        data.wwa_tints.clear()
+        for material, kind, number, rgb, alpha in json.loads(action['wwa_rows']) if action else []:
+            t = data.wwa_tints.add()
+            t.material, t.kind, t.number, t.rgb, t.has_alpha = material, kind, number, rgb, alpha
+        back_to_keys(arm, action)
+    finally:
+        BUSY.pop()
+
+
+def back_to_keys(arm, action):
+    """Every color gets what its keys say at this frame."""
+    BUSY.append(1)
+    try:
+        e, f = Edited(arm, action) if action else None, bpy.context.scene.frame_current
+        for i, t in enumerate(arm.data.wwa_tints):
+            v = [e.value(i, c, f) / 255 for c in range(4)]
+            t.color, t.alpha = v[:3], v[3]
+    finally:
+        BUSY.pop()
+
+
+def note_rows(arm, action):
+    action['wwa_rows'] = json.dumps([[t.material, t.kind, t.number, t.rgb, t.has_alpha] for t in arm.data.wwa_tints])
+
+
+def painted_model(arm):
+    key = arm['wwa_file'], arm['wwa_model']
+    if key not in PAINTED:
+        PAINTED[key] = read_model(*key)
+    return PAINTED[key]
+
+
+def used_colors(arm, material):
+    """What a material does with its colors: {(kind, number): [red, green and blue, alpha]}, and how they are without a .brk"""
+    model = painted_model(arm)
+    i = next((i for i, x in enumerate(model.material) if x[0] == material), None)
+    try:
+        mixer = cl.Mixer(model, i) if i is not None else None
+    except (ValueError, IndexError, struct.error):
+        mixer = None
+    return (mixer.used(), mixer) if mixer else ({}, None)
+
+
+def color_choices(arm):
+    """Every color of the model that changes something you can see: [(material, kind, number)]"""
+    key = arm['wwa_file'], arm['wwa_model']
+    if key in CHOICES:
+        return CHOICES[key]
+    out, model = CHOICES.setdefault(key, []), painted_model(arm)
+    for name, info in model.material:
+        used, mixer = used_colors(arm, name) if info and name else ({}, None)
+        if not used or any(x[0] == name for x in out):
+            continue
+        p = model.picture(info)
+        small = models.Picture(p.name, p.rgba[::max(1, p.rgba.shape[0] // 8), ::max(1, p.rgba.shape[1] // 8)], p.wrap)
+        for (kind, number), (rgb, alpha) in used.items():
+            old = list((mixer.color if kind == 'color' else mixer.constant)[number])
+            looks = []
+            for v in (0, 90, 255):
+                looks += [mixer.picture(small, {(kind, number): x}) for x in ([v] * 3 + old[3:], old[:3] + [v], [v] * 4)]
+            if any((x != looks[0]).any() for x in looks):
+                out.append((name, kind, number))
+    return out
+
+
+def tint_title(t):
+    return '%s, %s %d' % (t.material, 'color' if t.kind == 'color' else 'fixed color', t.number + 1)
+
+
+def remove_curves(data, gone):
+    a = data.animation_data.action
+    slot = getattr(data.animation_data, 'action_slot', None)
+    bags = [s.channelbag(slot) for l in a.layers for s in l.strips] if slot else [a]
+    for path, c in [(f.data_path, f.array_index) for f in gone]:
+        for b in bags:
+            f = b.fcurves.find(path, index=c) if b else None
+            if f:
+                b.fcurves.remove(f)
+
+
+def key_tint(arm, i, what, frame):
+    data = arm.data
+    data.wwa_tints[i].keyframe_insert(what, frame=frame)
+
+
+def tint_changed(what):
+    def changed(self, context):
+        if BUSY:
+            return
+        # Blender can give another handle than the one in the list, so look it up
+        arm = next((o for o in rigs(context.scene) if o.data == self.id_data), None)
+        action = colors_now(arm)
+        if not action:
+            return
+        i, f = next((i for i, t in enumerate(arm.data.wwa_tints) if (t.material, t.kind, t.number) == (self.material, self.kind, self.number)), None), context.scene.frame_current
+        if i is not None and context.scene.tool_settings.use_keyframe_insert_auto and f <= action.wwa_end:
+            key_tint(arm, i, what, f)
+        show_colors(context.scene, True)
+    return changed
+
+
+@props
+class WWA_Tint(bpy.types.PropertyGroup):
+    material = StringProperty()
+    kind = StringProperty()
+    number = IntProperty()
+    rgb = BoolProperty(default=True)
+    has_alpha = BoolProperty(default=True)
+    color = FloatVectorProperty(name='Color', size=3, subtype='COLOR_GAMMA', min=-4.02, max=4.01, soft_min=0, soft_max=1, update=tint_changed('color'),
+                                description='Pick a color, then make a key with the button next to it')
+    alpha = FloatProperty(name='Alpha', min=-4.02, max=4.01, soft_min=0, soft_max=1, update=tint_changed('alpha'),
+                          description='For most things 0 is invisible and 1 is all there, but for a few it is the other way around. You see it right away')
+
+
+def start_colors(arm, name, path, m, base):
+    """Turns a color animation into keys that you can change."""
+    BUSY.append(1)
+    try:
+        use_colors(arm, None)
+        a = bpy.data.actions.new(name)
+        a.use_fake_user = True
+        a['wwa_brk'], a['wwa_path'], a['wwa_rig'], a['wwa_rows'] = name, path, arm['wwa_model'], '[]'
+        a['wwa_base'] = base64.b64encode(base).decode('ascii') if base else ''
+        a.wwa_loop = str(m.loop) if str(m.loop) in [x[0] for x in LOOPS] else '2'
+        a.wwa_end = m.length
+        use_colors(arm, a)
+        for (material, kind, number), lines in m.tracks.items():
+            used = used_colors(arm, material)[0].get((kind, number), (False, False))
+            add_tint(arm, a, material, kind, number, lines, *used)
+        note_rows(arm, a)
+        back_to_keys(arm, a)
+    finally:
+        BUSY.pop()
+    return a
+
+
+def add_tint(arm, action, material, kind, number, lines, rgb, alpha):
+    data = arm.data
+    i = len(data.wwa_tints)
+    t = data.wwa_tints.add()
+    t.material, t.kind, t.number, t.rgb, t.has_alpha = material, kind, number, bool(rgb), bool(alpha)
+    for what in ('color', 'alpha'):
+        key_tint(arm, i, what, 0)
+    for f in curves_of(data):
+        if f.data_path == 'wwa_tints[%d].color' % i:
+            write_line(f, lines[f.array_index])
+        elif f.data_path == 'wwa_tints[%d].alpha' % i:
+            write_line(f, lines[3])
+
+
+def lines_of(arm, action):
+    """The keys the way the game wants them, and if anything is different from the file: (tracks, changed)"""
+    e, base, out = Edited(arm, action), cl.Colors(base64.b64decode(action['wwa_base'])) if action['wwa_base'] else None, collections.OrderedDict()
+    changed = base is None or base.length != e.length or base.loop != e.loop
+    for i, t in enumerate(e.tints):
+        old, (low, high) = base.tracks.get((t.material, t.kind, t.number)) if base else None, cl.used_by(t.kind)
+        out[t.material, t.kind, t.number] = lines = []
+        for c in range(4):
+            v = [e.value(i, c, f) for f in range(e.length + 1)]
+            if old and (base.length == e.length or old[c][-1][0] <= e.length) and all(
+                    abs(min(max(base.value(old[c], f), low), high) - x) < .02 for f, x in enumerate(v)):
+                lines.append(old[c])            # you didn't touch it, so it keeps the exact numbers of the game
+            else:
+                lines.append([int(round(x)) for x in v])
+                changed = True
+    return out, changed or list(out) != list(base.tracks)
+
+
+def colors_sign(arm, action):
+    """Changes when the colors change. Says if they are still like you saved them."""
+    e = Edited(arm, action)
+    v = [[t.material, t.kind, t.number] + [round(e.value(i, c, f), 2) for c in range(4) for f in range(e.length + 1)] for i, t in enumerate(e.tints)]
+    return hashlib.md5(json.dumps([e.length, e.loop, v]).encode()).hexdigest()
+
+
+def colors_changed(arm, action):
+    return lines_of(arm, action)[1] and action.get('wwa_same') != colors_sign(arm, action)
+
+
+def pack_colors(arm, action):
+    """The bytes of the .brk, or None if it is still the same."""
+    tracks, changed = lines_of(arm, action)
+    if not changed or action.get('wwa_same') == colors_sign(arm, action):
+        return None
+    if not tracks:
+        raise Oops('%s has no colors yet. Press "Add a color" first, or pick "No colors"' % action['wwa_brk'])
+    for key, lines in tracks.items():
+        tracks[key] = [x if isinstance(x[0], tuple) else cl.fit(x, key[1]) for x in lines]
+    try:
+        return cl.pack(tracks, action.wwa_end, int(action.wwa_loop))
+    except (ValueError, struct.error):
+        raise Oops('this color animation is too long for one file. Make it shorter')
 
 
 def nearly(arm, path, joints):
@@ -1226,6 +1533,15 @@ def saved_moves(path):
         if os.path.isdir(folder) else {}
 
 
+def saved_files(path):
+    """Everything you saved for this .arc, also the colors."""
+    folder, out = own_folder(path), saved_moves(path)
+    for n in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+        if n.lower().endswith('.brk') and not n.startswith('.'):
+            out[n] = fs.read(os.path.join(folder, n))
+    return out
+
+
 def new_file(path):
     """Where the separate .arc goes."""
     return os.path.join(own_folder(path), 'new', os.path.basename(path))
@@ -1238,12 +1554,12 @@ def into_arc(path, new, force):
     there = {f['name'].lower() for f in arc.real()}
     # in the files of cutscenes the game looks for a movement by its name or number, everywhere else by its place in the list
     free = re.match(r'demo\d+\.arc$', os.path.basename(path), re.I)
-    put, every = False, {n: b for n, b in saved_moves(path).items() if n.lower() not in [x.lower() for x in new]}
+    put, every = False, {n: b for n, b in saved_files(path).items() if n.lower() not in [x.lower() for x in new]}
     every.update(new)
     for n in sorted(every):
         now = n in new
-        if n.lower() not in there and not (free or force and now or n.lower() in before or not arc.moves_others('bck')):
-            if now and not notes:
+        if n.lower() not in there and not (free or force and now or n.lower() in before or not arc.moves_others(n[-3:].lower())):
+            if now:
                 notes.append('%s is not in the .arc, because %s has no animation with this name, and a new one would break the others. '
                              'Use the name of the one you want to replace' % (n, os.path.basename(path)))
             continue
@@ -1337,6 +1653,50 @@ def needs_folder(path, where, backup):
     return not FOLDERS.place(path) and (where != 'game' or backup)
 
 
+def same_moves(a, b):
+    """If two animations move every bone in the same way, with the same sounds."""
+    if (a.length, a.loop, a.count, a.sound) != (b.length, b.loop, b.count, b.sound):
+        return False
+    return all(np.array_equal(x, y) for f in range(a.length + 1) for x, y in zip(a.at(f), b.at(f)))
+
+
+def put_away(scene, jobs, where, force, backup):
+    """Writes the files, and the new .arc. jobs: [[the .arc, {name: bytes}]]. Gives (what to tell, warnings)."""
+    ready, warn, said = [], [], []
+    for path, new in jobs:      # nothing is written before everything is ready
+        arc, more = into_arc(path, new, force) if where != 'bck' and is_arc(path) else (None, [])
+        if where == 'game' and not backup and not FOLDERS.place(path) and (arc is None or more):
+            # without a folder, the animation is only written into the .arc file
+            raise Oops('nothing was saved. %s' % (more[0] if more else '%s can\'t be replaced' % os.path.basename(path)))
+        if needs_folder(path, where, backup):
+            raise Oops('nothing was saved. Please pick a folder for your animations first')
+        ready.append((path, new, arc))
+        warn += more
+    for path, new, arc in ready:
+        folder, file = make_folder(path) if where != 'game' or backup or FOLDERS.place(path) else None, os.path.basename(path)
+        replaced = arc is not None and where == 'game'
+        if replaced:
+            safe = replace_file(scene, path, arc.build(), backup)
+            text = 'It is in %s now.' % path
+            text += ' The old one is in %s' % safe if safe else ''
+            if not in_game(path):
+                warn.append('This file is not inside of an extracted game, so copy it into yours')
+            if folder:
+                FOLDERS.note(path, folder)
+        for n in sorted(new) if folder else []:
+            fs.write(os.path.join(folder, n), new[n])
+        if not replaced and arc is not None:
+            out = new_file(path)
+            if not os.path.isdir(os.path.dirname(out)):
+                os.makedirs(os.path.dirname(out))
+            fs.write(out, arc.build())
+            text = 'Your game is not changed yet. Copy the new %s into it, from %s' % (file, os.path.dirname(out))
+        elif not replaced:
+            text = 'It is in %s' % folder
+        said.append(text)
+    return '. '.join(x.rstrip('.') for x in said), warn
+
+
 def save_move(context, arm, title, where, force, backup=True):
     """Writes the .bck and the new .arc. where: copy, game or bck. Gives (what to tell, is it a warning)."""
     action, scene = settle(context, arm), context.scene
@@ -1384,44 +1744,34 @@ def save_move(context, arm, title, where, force, backup=True):
             data = bn.with_joints(data, read_model(arm['wwa_file'], arm['wwa_model']), base64.b64decode(action['wwa_more']))
     except (ValueError, struct.error):
         raise Oops('this animation is too long for one file. Make it shorter')
+    old = base64.b64decode(action['wwa_base']) if base and not action.get('wwa_more') else None
+    if old and same_moves(models.Movement(data), base):
+        data = old          # nothing moved, so it stays exactly the file of the game
     room = link_room(path, name) if is_arc(path) else None
     if room and len(data) > LINK_ROOMS[-1]:
         raise Oops('this animation needs %.1f KB, and the game never has more than %d KB for one animation of Link. Make it shorter' %
                    (len(data) / 1024, LINK_ROOMS[-1] // 1024))
     if room and len(data) > room:
         warn.append('It has %.1f KB, but the game may only have %d KB for this one, and then it breaks. Make it shorter or simpler' % (len(data) / 1024, room // 1024))
-    # without a folder, the animation is only written into the .arc file
-    folder, file, new = make_folder(path) if where != 'game' or backup or FOLDERS.place(path) else None, os.path.basename(path), dict(arms)
+    new = dict(arms)
     new[name] = data
-    arc, more = into_arc(path, new, force) if where != 'bck' and is_arc(path) else (None, [])
-    if folder is None and (arc is None or more):
-        raise Oops('nothing was saved. %s' % (more[0] if more else '%s can\'t be replaced' % file))
+    jobs, edit = [[path, new]], colors_now(arm)
+    paint = pack_colors(arm, edit) if edit else None
+    if paint:           # most of the time the colors are in the same file
+        if edit['wwa_path'] == path:
+            new[edit['wwa_brk']] = paint
+        else:
+            jobs.append([edit['wwa_path'], {edit['wwa_brk']: paint}])
+    said, more = put_away(scene, jobs, where, force, backup)
     warn += more
-    replaced = arc is not None and where == 'game'
-    if replaced:
-        safe = replace_file(scene, path, arc.build(), backup)
-        said = 'It is in %s now.' % path
-        said += ' The old one is in %s' % safe if safe else ''
-        if not in_game(path):
-            warn.append('This file is not inside of an extracted game, so copy it into yours')
-        if folder:
-            FOLDERS.note(path, folder)
-    for n in sorted(new) if folder else []:
-        fs.write(os.path.join(folder, n), new[n])
-    if not replaced and arc is not None:
-        out = new_file(path)
-        if not os.path.isdir(os.path.dirname(out)):
-            os.makedirs(os.path.dirname(out))
-        fs.write(out, arc.build())
-        said = 'Your game is not changed yet. Copy the new %s into it, from %s' % (file, os.path.dirname(out))
-    elif not replaced:
-        said = 'It is in %s' % folder
+    if paint:
+        edit['wwa_base'], edit['wwa_same'] = base64.b64encode(paint).decode('ascii'), colors_sign(arm, edit)
     action['wwa_name'], action['wwa_path'] = name, path
     leave(scene, action)
     enter(scene, action)
     fill_list(arm)
     arm.wwa_index = next((i for i, m in enumerate(arm.wwa_moves) if m.name == name and m.path == path), arm.wwa_index)
-    said = 'Saved %s, %d frames, %.1f KB. ' % (' and '.join([name] + sorted(arms)), length, sum(len(x) for x in new.values()) / 1024.) + said
+    said = 'Saved %s, %d frames, %.1f KB. ' % (' and '.join([name] + sorted(arms) + ([edit['wwa_brk']] if paint else [])), length, sum(len(x) for _, y in jobs for x in y.values()) / 1024.) + said
     return said + ''.join('. ' + w for w in warn), bool(warn)
 
 
@@ -1990,8 +2340,14 @@ class WWA_OT_save(WithMove, bpy.types.Operator):
             return
         file, folder = os.path.basename(path), own_folder(path)
         there = any(m.name.lower() == name.lower() and m.path == path for m in arm.wwa_moves)
+        edit = colors_now(arm)
+        edit = edit if edit and len(arm.data.wwa_tints) and colors_changed(arm, edit) else None
+        fits = not edit or edit['wwa_brk'] in colors_in(edit['wwa_path'])
         l.label(text='%s in %s' % ('It replaces the old one' if there else 'This name is not', file), icon='FILE_TICK' if there else 'QUESTION')
-        if not there:
+        if edit:
+            l.label(text='The colors are saved with it, in %s%s' % (edit['wwa_brk'], '' if edit['wwa_path'] == path else ' in ' + os.path.basename(edit['wwa_path'])),
+                    icon='FILE_TICK' if fits else 'QUESTION')
+        if not there or not fits:
             l.prop(self, 'force')
         there = partners(arm, path, name) if limbs_of(arm) else {}
         for k in there if not action_of(arm).get('wwa_alone') else ():
@@ -2032,7 +2388,7 @@ class WWA_OT_save(WithMove, bpy.types.Operator):
         else:
             b.label(text='It goes into', icon='FILE_FOLDER')
             folders.show_path(b, folder)
-        more = len([n for n in saved_moves(path) if n.lower() != name.lower()])
+        more = len([n for n in saved_files(path) if n.lower() not in (name.lower(), edit['wwa_brk'].lower() if edit else '')])
         if more and self.where != 'bck':
             b.label(text='The other %d you saved for this file go in too.' % more if more > 1 else 'The other one you saved for this file goes in too.')
         folders.main_button(l, 'wwa.now', {
@@ -2080,7 +2436,7 @@ def color_items(self, context):
 
 @props
 class WWA_OT_color(WithMove, bpy.types.Operator):
-    """Picks the color animation (.brk) that you see while this animation plays. It is only for looking, saving doesn't change it"""
+    """Picks the color animation (.brk) that plays together with this animation"""
     bl_idname = 'wwa.color'
     bl_label = 'Colors'
     bl_property = 'name'
@@ -2089,6 +2445,222 @@ class WWA_OT_color(WithMove, bpy.types.Operator):
     def go(self, context):
         action_of(rig(context))['wwa_color'] = '' if self.name == 'none' else self.name
         on_frame(context.scene)
+
+
+class WithColors(Button):
+    @classmethod
+    def poll(cls, context):
+        return colors_now(rig(context)) is not None
+
+
+class WWA_OT_color_edit(WithMove, bpy.types.Operator):
+    """Turns this color animation into keys, so you can change it. Your file only changes when you save"""
+    bl_idname = 'wwa.color_edit'
+    bl_label = 'Change these colors'
+
+    def go(self, context):
+        arm = rig(context)
+        pick = color_of(arm, action_of(arm))
+        if not pick:
+            raise Oops('please pick a color animation first')
+        if not edit_of(arm, pick):
+            m = colors_in(pick[1])[pick[0]]
+            start_colors(arm, pick[0], pick[1], m, m.bytes)
+        on_frame(context.scene)
+        return 'Go to a frame, pick a color and press the button next to it to make a key'
+
+
+@props
+class WWA_OT_color_new(WithMove, bpy.types.Operator):
+    """Starts a new color animation (.brk) for this model"""
+    bl_idname = 'wwa.color_new'
+    bl_label = 'New color animation'
+    title = StringProperty(name='Name', description='Letters, numbers and _. To replace a color animation of the game, use its name')
+    length = IntProperty(name='Last frame', default=30, min=1, max=30000, description='The game plays 30 frames in a second')
+
+    def invoke(self, context, event):
+        arm = rig(context)
+        name = os.path.splitext(action_of(arm)['wwa_name'])[0]
+        self.title = name if not any(x[0].lower() == name.lower() + '.brk' for x in json.loads(arm['wwa_colors'])) else 'my_colors'
+        self.length = max(context.scene.frame_end, 1)
+        return context.window_manager.invoke_props_dialog(self)
+
+    def go(self, context):
+        arm, action = rig(context), action_of(rig(context))
+        name = re.sub(r'\.brk$', '', self.title.strip(), flags=re.I)
+        if not re.match(r'^[a-zA-Z0-9_]{1,40}$', name):
+            raise Oops('the name can only have letters, numbers and _')
+        name += '.brk'
+        old = next((x for x in json.loads(arm['wwa_colors']) if x[0].lower() == name.lower()), None)
+        if edit_of(arm, old):
+            raise Oops('you are already changing %s. Pick it in the list of colors' % old[0])
+        if not color_choices(arm):
+            raise Oops('this model has no colors that can change')
+        path = old[1] if old else action['wwa_path'] if is_arc(action['wwa_path']) else arm['wwa_file']
+        m = colors_in(path).get(old[0]) if old else None
+        empty = cl.Colors.empty(self.length, 0)
+        start_colors(arm, old[0] if old else name, path, empty, m.bytes if m else None)
+        arm['wwa_colors'] = json.dumps(find_colors(arm))
+        action['wwa_color'] = old[0] if old else name
+        on_frame(context.scene)
+        return 'Now press "Add a color" and choose what changes its color'
+
+
+@props
+class WWA_OT_color_fresh(WithColors, bpy.types.Operator):
+    """Reads these colors from the file again. What you changed in Blender and didn't save is lost"""
+    bl_idname = 'wwa.color_fresh'
+    bl_label = 'Start the colors over'
+    which = EnumProperty(name='Read', items=[('own', 'The last one you saved', 'If you never saved it, this is the one of the game'),
+                                             ('game', 'The original of the game', 'The one in the .arc file you opened, or in its backup if you replaced it')])
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_props_dialog(self)
+
+    def go(self, context):
+        arm = rig(context)
+        old = colors_now(arm)
+        name, path = old['wwa_brk'], old['wwa_path']
+        m = colors_in(path).get(name) if self.which == 'own' else None
+        b = m.bytes if m else as_it_was(path, name) if self.which == 'game' else None
+        use_colors(arm, None)
+        bpy.data.actions.remove(old)
+        if b:
+            start_colors(arm, name, path, cl.Colors(b), b)
+        arm['wwa_colors'] = json.dumps(find_colors(arm))
+        on_frame(context.scene)
+        return '%s is the way it was in the file again' % name if b else '%s was only in Blender, so it is gone' % name
+
+
+@props
+class WWA_OT_color_key(WithColors, bpy.types.Operator):
+    """Makes a key at this frame, so the color stays. If there is a key already and nothing changed, it takes the key away"""
+    bl_idname = 'wwa.color_key'
+    bl_label = 'Make a color key'
+    number = IntProperty(options={'HIDDEN'})
+    what = StringProperty(options={'HIDDEN'})
+
+    def go(self, context):
+        arm, f = rig(context), context.scene.frame_current
+        action = colors_now(arm)
+        if not 0 <= f <= action.wwa_end:
+            raise Oops('the colors end at frame %d. Go to an earlier frame, or raise "Last color frame"' % action.wwa_end)
+        e = Edited(arm, action)
+        there, new = e.keyed(self.number, self.what, f)
+        lines = [e.curve(self.number, c) for c in (range(3) if self.what == 'color' else (3,))]
+        if there and not new:
+            if any(x is None or len(x.keyframe_points) < 2 for x in lines):
+                raise Oops('this is the only key of this color, so it stays')
+            for x in lines:
+                for k in [k for k in x.keyframe_points if k.co[0] == f]:
+                    x.keyframe_points.remove(k)
+                x.update()
+            back_to_keys(arm, action)
+        else:
+            key_tint(arm, self.number, self.what, f)
+        on_frame(context.scene)
+
+
+def add_items(self, context):
+    arm = rig(context)
+    there = {(t.material, t.kind, t.number) for t in arm.data.wwa_tints} if arm else set()
+    LISTS['add'] = [('|'.join((m, k, str(n))), '%s, %s %d' % (m, 'color' if k == 'color' else 'fixed color', n + 1), '')
+                    for m, k, n in (color_choices(arm) if arm else []) if (m, k, n) not in there] or [('none', 'Every color is already there', '')]
+    return LISTS['add']
+
+
+@props
+class WWA_OT_color_add(WithColors, bpy.types.Operator):
+    """Adds another color of the model that can change over time"""
+    bl_idname = 'wwa.color_add'
+    bl_label = 'Add a color'
+    bl_property = 'which'
+    which = EnumProperty(items=add_items, name='Color')
+
+    def go(self, context):
+        if self.which == 'none':
+            return
+        arm = rig(context)
+        action, (material, kind, number) = colors_now(arm), self.which.rsplit('|', 2)
+        number = int(number)
+        used, mixer = used_colors(arm, material)
+        now = (mixer.color if kind == 'color' else mixer.constant)[number]
+        BUSY.append(1)
+        try:
+            add_tint(arm, action, material, kind, number, [[(0, int(v), 0, 0)] for v in now], *used[kind, number])
+            note_rows(arm, action)
+            back_to_keys(arm, action)
+        finally:
+            BUSY.pop()
+        on_frame(context.scene)
+
+
+@props
+class WWA_OT_color_remove(WithColors, bpy.types.Operator):
+    """Takes this color out of the color animation. The model shows its normal color again"""
+    bl_idname = 'wwa.color_remove'
+    bl_label = 'Take this color out'
+    number = IntProperty(options={'HIDDEN'})
+
+    def go(self, context):
+        arm, n = rig(context), self.number
+        action, data = colors_now(arm), arm.data
+        place = re.compile(r'^wwa_tints\[(\d+)\]\.(\w+)$')
+        gone = [f for f in curves_of(data) if place.match(f.data_path) and int(place.match(f.data_path).group(1)) == n]
+        remove_curves(data, gone)
+        for f in curves_of(data):
+            x = place.match(f.data_path)
+            if x and int(x.group(1)) > n:
+                f.data_path = 'wwa_tints[%d].%s' % (int(x.group(1)) - 1, x.group(2))
+        BUSY.append(1)
+        try:
+            data.wwa_tints.remove(n)
+            note_rows(arm, action)
+            back_to_keys(arm, action)
+        finally:
+            BUSY.pop()
+        on_frame(context.scene)
+
+
+def draw_colors(layout, context, arm, action):
+    """The part of the panel for the colors."""
+    s, pick = context.scene, color_of(arm, action)
+    edit = edit_of(arm, pick)
+    b = layout.box()
+    if json.loads(arm['wwa_colors']):
+        r = b.row(align=True)
+        r.operator_menu_enum('wwa.color', 'name', text='Colors: ' + (pick[0] if pick else 'none'), icon='COLOR')
+        if edit:
+            r.operator('wwa.color_fresh', text='', icon='FILE_REFRESH')
+    if not edit:
+        c = b.column(align=True)
+        if pick:
+            c.operator('wwa.color_edit', icon='COLOR')
+        c.operator('wwa.color_new', icon='ACTION')
+        return
+    e, f, open_ = Edited(arm, edit), s.frame_current, False
+    for i, t in enumerate(arm.data.wwa_tints):
+        c = b.column(align=True)
+        r = c.row(align=True)
+        r.label(text=tint_title(t))
+        r.operator('wwa.color_remove', text='', icon='X', emboss=False).number = i
+        if not t.rgb and not t.has_alpha:
+            c.label(text='This model doesn\'t show it')
+        for what in [w for w, on in (('color', t.rgb), ('alpha', t.has_alpha)) if on]:
+            there, new = e.keyed(i, what, f)
+            r = c.row(align=True)
+            r.prop(t, what, text='' if what == 'color' else 'Alpha', slider=what == 'alpha')
+            k = r.operator('wwa.color_key', text='', icon=('DECORATE_KEYFRAME' if there else 'DECORATE_ANIMATE') if NEW else 'SPACE2' if there else 'SPACE3')
+            k.number, k.what = i, what
+            open_ = open_ or new
+    if open_:
+        b.label(text='Press the button next to it to keep it', icon='ERROR')
+    if f > edit.wwa_end:
+        b.label(text='The colors end at frame %d' % edit.wwa_end, icon='ERROR')
+    c = b.column(align=True)
+    c.operator_menu_enum('wwa.color_add', 'which', icon='ZOOMIN' if not NEW else 'ADD')
+    c.prop(edit, 'wwa_end')
+    c.prop(edit, 'wwa_loop', text='')
 
 
 class WWA_PT_panel(bpy.types.Panel):
@@ -2142,13 +2714,11 @@ class WWA_PT_panel(bpy.types.Panel):
         c.prop(s, 'frame_end', text='Last frame')
         c.label(text='%.2f seconds' % (s.frame_end / float(FPS)))
         b.prop(a, 'wwa_loop', text='')
-        if arm.get('wwa_colors', '[]') != '[]':
-            now = color_of(arm, a)
-            b.operator_menu_enum('wwa.color', 'name', text='Colors: ' + (now[0] if now else 'none'), icon='COLOR')
         c = b.column(align=True)
         c.operator('wwa.loop', icon='FILE_REFRESH')
         c.operator('wwa.sound', icon='SPEAKER')
         b.prop(s.tool_settings, 'use_keyframe_insert_auto', text='Make keys by itself')
+        draw_colors(l, context, arm, a)
         c = l.column(align=True)
         if FOLDERS.picked():
             c.label(text='Saved in:')
@@ -2160,7 +2730,8 @@ class WWA_PT_panel(bpy.types.Panel):
 
 PROMPT = folders.prompts({'WWA_OT_backup': 'Choosing backup folder', 'WWA_OT_folder': 'Choosing the folder for your animations'})
 CLASSES = [WWA_Move, WWA_UL_moves, WWA_OT_open, WWA_OT_model, WWA_OT_more, WWA_OT_load, WWA_OT_fresh, WWA_OT_new, WWA_OT_loop,
-           WWA_OT_sound, WWA_OT_folder, WWA_OT_save, WWA_OT_backup, WWA_OT_now, WWA_OT_wait, WWA_OT_sure, WWA_OT_answer, WWA_OT_nothing, WWA_OT_write, WWA_OT_wear, WWA_OT_color, WWA_PT_panel]
+           WWA_OT_sound, WWA_OT_folder, WWA_OT_save, WWA_OT_backup, WWA_OT_now, WWA_OT_wait, WWA_OT_sure, WWA_OT_answer, WWA_OT_nothing, WWA_OT_write, WWA_OT_wear, WWA_Tint, WWA_OT_color,
+           WWA_OT_color_edit, WWA_OT_color_new, WWA_OT_color_fresh, WWA_OT_color_key, WWA_OT_color_add, WWA_OT_color_remove, WWA_PT_panel]
 
 
 def register():
@@ -2175,7 +2746,10 @@ def register():
     bpy.types.Scene.wwa_things = BoolProperty(name='What it wears and holds', default=True, description='Opens or closes this list')
     bpy.types.Scene.wwa_others = BoolProperty(name='Also in this file', default=False, description='Opens or closes this list')
     bpy.types.Scene.wwa_now = PointerProperty(type=bpy.types.Action)
+    bpy.types.Armature.wwa_tints = CollectionProperty(type=WWA_Tint)
+    bpy.types.Action.wwa_end = IntProperty(name='Last color frame', min=0, max=30000, description='The colors can be longer or shorter than the animation. The game plays 30 frames in a second')
     frames().append(on_frame)
+    changes().append(on_change)
     bpy.app.handlers.load_post.append(on_load)
 
 
@@ -2183,6 +2757,8 @@ def unregister():
     for t in folders.file_window_tops():
         t.remove(PROMPT)
     frames().remove(on_frame)
+    changes().remove(on_change)
+    del bpy.types.Armature.wwa_tints, bpy.types.Action.wwa_end
     bpy.app.handlers.load_post.remove(on_load)
     del bpy.types.Object.wwa_moves, bpy.types.Object.wwa_index, bpy.types.Action.wwa_loop, bpy.types.Scene.wwa_now, bpy.types.Scene.wwa_things, bpy.types.Scene.wwa_others
     for c in reversed(CLASSES):
