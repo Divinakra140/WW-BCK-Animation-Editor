@@ -20,7 +20,7 @@ def put(z, path, name):
 
 addon = os.path.join(HERE, 'Blender add-on.zip')
 with zipfile.ZipFile(addon, 'w') as z:
-    for f in ('__init__.py', 'bones.py', 'curves.py', 'extras.py', 'files.py', 'folders.py', 'models.py', 'sounds.txt'):
+    for f in ('__init__.py', 'bones.py', 'colors.py', 'curves.py', 'extras.py', 'files.py', 'folders.py', 'models.py', 'paint.py', 'sounds.txt'):
         put(z, os.path.join(HERE, 'wind_waker_animation', f), 'wind_waker_animation/' + f)
     put(z, os.path.join(HERE, 'LICENSE'), 'wind_waker_animation/LICENSE')
 share = os.path.join(HERE, NAME + '.zip')

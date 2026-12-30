@@ -92,7 +92,8 @@
 - You can use your own controls, like IK or constraints. The add-on saves what you see. Just don't delete or rename the bones of the game.
 - "More animations" adds the animations of another .arc file or a single .bck file to the list. They have to be made for a model with the same number of bones.
 - In some cases the code of the game decides if an animation plays once or again and again, no matter what you pick here.
-- This tool is only for the bones. Faces that change and textures that move are in other kinds of files.
+- Some models also have color animations (.brk), like the glowing Triforce on Zelda's hand. If there is one for the model, you find a "Colors" menu in the panel and can watch it together with the animation. In new versions of Blender, use the Material Preview view to see a smooth fade. This is only for looking, and saving never changes the colors.
+- This tool only edits the bones. Faces that change and textures that move are in other kinds of files.
 - If you made your own model, turn it into a .bdl file first, for example with [SuperBMD](https://github.com/RenolY2/SuperBMD). Then you can open it here.
 
 ## License

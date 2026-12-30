@@ -108,6 +108,8 @@ Bones that you don't touch keep the exact numbers they had in the game. You can 
 
 Some characters have hidden helper bones in Blender. They squash and stretch the model exactly like the game does. You don't need to do anything with them.
 
+Some models also have color animations (.brk), like the glowing Triforce on Zelda's hand. If there is one for the model, you find a "Colors" menu in the panel and can watch it together with the animation. In new versions of Blender, use the Material Preview view to see a smooth fade. This is only for looking, and saving never changes the colors.
+
 In some cases the code of the game decides if an animation plays once or again and again, no matter what you pick here.
 
 

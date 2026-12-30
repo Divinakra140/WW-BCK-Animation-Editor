@@ -3,7 +3,7 @@
 bl_info = {
     'name': 'WW-BCK-Animation-Editor',
     'author': 'Divinakra',
-    'version': (1, 6, 0),
+    'version': (1, 7, 0),
     'blender': (2, 79, 0),
     'location': '3D View > side panel > WW Animation (in Blender 2.79: left side, press T)',
     'description': 'Opens the models of The Wind Waker with their bones, and edits or makes their animations (.bck)',
@@ -22,15 +22,18 @@ import zlib
 
 import bpy
 import numpy as np
+from bpy.app.handlers import persistent
 from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatProperty, IntProperty, PointerProperty, StringProperty
 from mathutils import Matrix
 
 from . import bones as bn
+from . import colors as cl
 from . import curves as cv
 from . import extras as ex
 from . import files as fs
 from . import folders
 from . import models
+from . import paint as pt
 
 NEW = bpy.app.version >= (2, 80, 0)
 Oops = fs.Oops
@@ -267,13 +270,13 @@ def make_material(name, im, edge):
 def make_mesh(name, parts, faces):
     points = to_blender(np.concatenate([m.pose() for m, _ in parts]))
     mesh = bpy.data.meshes.new('wwa ' + name)
-    tris, uvs, mats, images, at, first = [], [], [], [], 0, 0
+    tris, uvs, mats, images, looks, at, first = [], [], [], [], [], 0, 0
     for (model, _), (f, uv, ma) in zip(parts, faces):
         tris += [[x + at for x in t] for t in f]
         uvs.append(uv)
         mats += [x + first for x in ma]
         for i, (n, info) in enumerate(model.material):
-            im, edge, mine = None, False, np.repeat(np.array(ma, int) == i, 3)
+            im, edge, mine, look_of = None, False, np.repeat(np.array(ma, int) == i, 3), None
             try:
                 p = model.picture(info) if info else None
                 if p:
@@ -283,9 +286,11 @@ def make_mesh(name, parts, faces):
                     edge = all(p.wrap[x] == 0 or not past[x] for x in (0, 1))
                     im = make_picture(p, double, edge, i in model.solid)
                     uv[mine] *= [.5 if x else 1 for x in double]
+                    look_of = double + [edge]
             except (ValueError, IndexError):
                 im = None
             images.append(im)
+            looks.append(look_of)
             mesh.materials.append(make_material(n, im, edge))
         at += len(model.which)
         first += len(model.material)
@@ -303,6 +308,7 @@ def make_mesh(name, parts, faces):
         if not NEW:
             for face, m in zip(mesh.uv_textures[0].data, mats):
                 face.image = images[m]
+    pt.remember(mesh, looks)
     mesh.update()
     return mesh
 
@@ -958,6 +964,85 @@ def action_of(arm):
     return a if a and 'wwa_name' in a else None
 
 
+# the color movements that were read, and the model of every skeleton that shows one
+PAINTS, PAINTED = {}, {}
+
+
+def colors_in(path):
+    """All color movements (.brk) of a file: {name: movement}"""
+    now = os.stat(path) if is_arc(path) and os.path.isfile(path) else None
+    if not now:
+        return {}
+    key = path, now.st_mtime, now.st_size
+    if key not in PAINTS:
+        out = PAINTS[key] = {}
+        for f in open_arc(path).real():
+            if f['name'].lower().endswith('.brk'):
+                try:
+                    out[f['name']] = cl.Colors(fs.unpack_yaz0(f['data']))
+                except (ValueError, IndexError, struct.error):
+                    pass
+    return PAINTS[key]
+
+
+def find_colors(arm):
+    """The color movements for this model: [[name, file]]"""
+    model, out = read_model(arm['wwa_file'], arm['wwa_model']), []
+    for path in json.loads(arm['wwa_sources']):
+        try:
+            out += [[n, path] for n, m in sorted(colors_in(path).items()) if pt.names_in(m, model)]
+        except (Oops, OSError):
+            pass
+    return out
+
+
+def color_of(arm, action):
+    """[name, file] of the color movement that plays along. In the game it mostly has the same name as the animation"""
+    there, now = json.loads(arm.get('wwa_colors', '[]')), action.get('wwa_color') if action else ''
+    if now is None:
+        now = os.path.splitext(action['wwa_name'])[0].lower() + '.brk'
+    return next((x for x in there if x[0].lower() == now.lower()), None)
+
+
+def show_colors(scene):
+    for arm in rigs(scene):
+        if arm.get('wwa_colors', '[]') == '[]':
+            continue
+        skin = next((o for o in arm.children if o.get('wwa_kind') == 'skin' and not o.get('wwa_limb') and o.get('wwa_extra', 'body') == 'body'), None)
+        if skin is None or skin.type != 'MESH' or skin.mode == 'EDIT':
+            continue
+        pick = color_of(arm, action_of(arm))
+        m = colors_in(pick[1]).get(pick[0]) if pick else None
+        f = max(scene.frame_current, 0)
+        if m:
+            f = f % max(m.length, 1) if m.loop == 2 else min(f, m.length)
+        now = pt.SESSION + repr((pick, f if m else 0))
+        if skin.data.get('ww_color') == now or not m and 'ww_color' not in skin.data:
+            continue
+        key = arm['wwa_file'], arm['wwa_model']
+        if key not in PAINTED:
+            PAINTED[key] = read_model(*key)
+        skin.data['ww_color'] = now
+        pt.paint(skin.data, PAINTED[key], 0, m, f)
+
+
+def on_frame(scene, *_):
+    try:
+        show_colors(scene)
+    except (Oops, OSError):
+        pass
+
+
+def frames():
+    """Blender 2.79 only shows new pictures while it plays if it gets them before it goes to the next frame."""
+    return bpy.app.handlers.frame_change_post if NEW else bpy.app.handlers.frame_change_pre
+
+
+@persistent
+def on_load(*_):
+    PAINTED.clear()
+
+
 def nearly(arm, path, joints):
     """If an animation has one joint more or less than this model, and no other model of the file has as many. The game plays them."""
     mine = len(json.loads(arm['wwa_bones']))
@@ -967,6 +1052,7 @@ def nearly(arm, path, joints):
 def fill_list(arm):
     """Reads the list of animations again. Gives how many there are for other models."""
     mine, other = len(json.loads(arm['wwa_bones'])), 0
+    arm['wwa_colors'] = json.dumps(find_colors(arm))
     now = arm.wwa_moves[arm.wwa_index].name if 0 <= arm.wwa_index < len(arm.wwa_moves) else ''
     arm.wwa_moves.clear()
     for path in json.loads(arm['wwa_sources']):
@@ -1595,6 +1681,7 @@ class WWA_OT_load(WithItem, bpy.types.Operator):
         else:
             a = load_move(context, arm, item)
         play_mode(context, arm)
+        on_frame(context.scene)
         n = len(json.loads(a['wwa_sounds']))
         return 'Opened %s, %.2f seconds%s' % (item.name, a['wwa_length'] / float(FPS), ', with %d sounds in the timeline' % n if n else '')
 
@@ -1984,6 +2071,26 @@ class WWA_OT_wear(WithModel, bpy.types.Operator):
         move_mode(context, mode)
 
 
+def color_items(self, context):
+    arm = rig(context)
+    there = json.loads(arm.get('wwa_colors', '[]')) if arm else []
+    LISTS['color'] = [('none', 'No colors', 'The normal look')] + [(n, n, '') for n in sorted({n for n, _ in there})]
+    return LISTS['color']
+
+
+@props
+class WWA_OT_color(WithMove, bpy.types.Operator):
+    """Picks the color animation (.brk) that you see while this animation plays. It is only for looking, saving doesn't change it"""
+    bl_idname = 'wwa.color'
+    bl_label = 'Colors'
+    bl_property = 'name'
+    name = EnumProperty(items=color_items, name='Colors')
+
+    def go(self, context):
+        action_of(rig(context))['wwa_color'] = '' if self.name == 'none' else self.name
+        on_frame(context.scene)
+
+
 class WWA_PT_panel(bpy.types.Panel):
     bl_label = 'Animation editor'
     bl_idname = 'WWA_PT_panel'
@@ -2035,6 +2142,9 @@ class WWA_PT_panel(bpy.types.Panel):
         c.prop(s, 'frame_end', text='Last frame')
         c.label(text='%.2f seconds' % (s.frame_end / float(FPS)))
         b.prop(a, 'wwa_loop', text='')
+        if arm.get('wwa_colors', '[]') != '[]':
+            now = color_of(arm, a)
+            b.operator_menu_enum('wwa.color', 'name', text='Colors: ' + (now[0] if now else 'none'), icon='COLOR')
         c = b.column(align=True)
         c.operator('wwa.loop', icon='FILE_REFRESH')
         c.operator('wwa.sound', icon='SPEAKER')
@@ -2050,7 +2160,7 @@ class WWA_PT_panel(bpy.types.Panel):
 
 PROMPT = folders.prompts({'WWA_OT_backup': 'Choosing backup folder', 'WWA_OT_folder': 'Choosing the folder for your animations'})
 CLASSES = [WWA_Move, WWA_UL_moves, WWA_OT_open, WWA_OT_model, WWA_OT_more, WWA_OT_load, WWA_OT_fresh, WWA_OT_new, WWA_OT_loop,
-           WWA_OT_sound, WWA_OT_folder, WWA_OT_save, WWA_OT_backup, WWA_OT_now, WWA_OT_wait, WWA_OT_sure, WWA_OT_answer, WWA_OT_nothing, WWA_OT_write, WWA_OT_wear, WWA_PT_panel]
+           WWA_OT_sound, WWA_OT_folder, WWA_OT_save, WWA_OT_backup, WWA_OT_now, WWA_OT_wait, WWA_OT_sure, WWA_OT_answer, WWA_OT_nothing, WWA_OT_write, WWA_OT_wear, WWA_OT_color, WWA_PT_panel]
 
 
 def register():
@@ -2065,11 +2175,15 @@ def register():
     bpy.types.Scene.wwa_things = BoolProperty(name='What it wears and holds', default=True, description='Opens or closes this list')
     bpy.types.Scene.wwa_others = BoolProperty(name='Also in this file', default=False, description='Opens or closes this list')
     bpy.types.Scene.wwa_now = PointerProperty(type=bpy.types.Action)
+    frames().append(on_frame)
+    bpy.app.handlers.load_post.append(on_load)
 
 
 def unregister():
     for t in folders.file_window_tops():
         t.remove(PROMPT)
+    frames().remove(on_frame)
+    bpy.app.handlers.load_post.remove(on_load)
     del bpy.types.Object.wwa_moves, bpy.types.Object.wwa_index, bpy.types.Action.wwa_loop, bpy.types.Scene.wwa_now, bpy.types.Scene.wwa_things, bpy.types.Scene.wwa_others
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)
