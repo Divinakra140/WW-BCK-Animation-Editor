@@ -80,6 +80,7 @@
 - If you made a separate .arc file, copy it over the old one in files/res/Object of your extracted game. Keep a copy of the old one first.
 - If you replaced the .arc file inside of your extracted game, it's already in there.
 - Dolphin can play the extracted game right away if you open main.dol in the folder sys. To make an ISO again, use [GCFT](https://github.com/LagoLunatic/GCFT).
+- Before you make an ISO, move the folder that ends with "animations" out of files/res/Object. It has your .bck files and your backups in it, and the ISO would only get bigger for nothing.
 
 ## Good to know
 
