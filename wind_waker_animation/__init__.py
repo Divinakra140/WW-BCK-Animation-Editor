@@ -1697,9 +1697,23 @@ def put_away(scene, jobs, where, force, backup):
     return '. '.join(x.rstrip('.') for x in said), warn
 
 
+def save_colors(context, arm, where, force, backup=True):
+    """Like save_move, for a model that has only colors and no animations."""
+    edit = colors_now(arm)
+    paint = pack_colors(arm, edit) if edit else None
+    if not paint:
+        raise Oops('nothing was saved, because you haven\'t changed the colors yet')
+    said, warn = put_away(context.scene, [[edit['wwa_path'], {edit['wwa_brk']: paint}]], where, force, backup)
+    edit['wwa_base'], edit['wwa_same'] = base64.b64encode(paint).decode('ascii'), colors_sign(arm, edit)
+    said = 'Saved %s, %d frames, %.1f KB. ' % (edit['wwa_brk'], edit.wwa_end, len(paint) / 1024.) + said
+    return said + ''.join('. ' + w for w in warn), bool(warn)
+
+
 def save_move(context, arm, title, where, force, backup=True):
     """Writes the .bck and the new .arc. where: copy, game or bck. Gives (what to tell, is it a warning)."""
     action, scene = settle(context, arm), context.scene
+    if action.get('wwa_only'):
+        return save_colors(context, arm, where, force, backup)
     title = clean(title)
     name, length = title + '.bck', scene.frame_end
     # the name stays written like in the game
@@ -2329,22 +2343,32 @@ class WWA_OT_save(WithMove, bpy.types.Operator):
     def draw_choice(self, context):
         l, arm = self.layout, rig(context)
         l.label(text='Save for the game')
-        l.prop(self, 'title')
+        only = action_of(arm).get('wwa_only')
+        kind = '.brk' if only else '.bck'
+        if not only:
+            l.prop(self, 'title')
         name, path, where = self.target(context)
         ask, lost = needs_folder(path, where, self.backup), FOLDERS.lost()
         then = {'title': self.title, 'where': where, 'force': self.force, 'backup': self.backup}
         if not is_arc(path):
             if ask:
                 l.label(text='Next, you choose a folder for your animations.', icon='FILE_FOLDER')
-            folders.main_button(l, 'wwa.now', 'Choose where to save the .bck' if ask else 'Make the .bck', then)
+            folders.main_button(l, 'wwa.now', 'Choose where to save the ' + kind if ask else 'Make the ' + kind, then)
             return
         file, folder = os.path.basename(path), own_folder(path)
         there = any(m.name.lower() == name.lower() and m.path == path for m in arm.wwa_moves)
         edit = colors_now(arm)
         edit = edit if edit and len(arm.data.wwa_tints) and colors_changed(arm, edit) else None
         fits = not edit or edit['wwa_brk'] in colors_in(edit['wwa_path'])
-        l.label(text='%s in %s' % ('It replaces the old one' if there else 'This name is not', file), icon='FILE_TICK' if there else 'QUESTION')
-        if edit:
+        if only and not edit:
+            l.label(text='You haven\'t changed the colors yet, so there is nothing to save.', icon='INFO')
+            return
+        if only:
+            there = True
+            l.label(text='%s %s %s' % (edit['wwa_brk'], 'replaces the old one in' if fits else 'is not in', file), icon='FILE_TICK' if fits else 'QUESTION')
+        else:
+            l.label(text='%s in %s' % ('It replaces the old one' if there else 'This name is not', file), icon='FILE_TICK' if there else 'QUESTION')
+        if edit and not only:
             l.label(text='The colors are saved with it, in %s%s' % (edit['wwa_brk'], '' if edit['wwa_path'] == path else ' in ' + os.path.basename(edit['wwa_path'])),
                     icon='FILE_TICK' if fits else 'QUESTION')
         if not there or not fits:
@@ -2353,14 +2377,20 @@ class WWA_OT_save(WithMove, bpy.types.Operator):
         for k in there if not action_of(arm).get('wwa_alone') else ():
             if there[k][1]:
                 l.label(text='The %s %s saved with it, in %s' % (WORDS.get(k, k), 'are' if k in MANY else 'is', there[k][0]), icon='FILE_TICK')
-        l.column(align=True).prop(self, 'where', expand=True)
+        c = l.column(align=True)
+        if only:
+            c.prop_enum(self, 'where', 'copy')
+            c.prop_enum(self, 'where', 'game')
+            c.prop_enum(self, 'where', 'bck', text='Only make the .brk file')
+        else:
+            c.prop(self, 'where', expand=True)
         b = l.box().column()
         if ask and lost:
             b.label(text='The folder you picked before isn\'t there right now:', icon='ERROR')
             folders.show_path(b, lost)
         if self.where == 'copy' and ask:
             b.label(text='Next, you choose a folder for your animations.', icon='FILE_FOLDER')
-            b.label(text='The new %s goes in there, together with your .bck files.' % file)
+            b.label(text='The new %s goes in there, together with your %s files.' % (file, kind))
             b.label(text='You only choose it once, and you can change it later in the panel.')
             b.label(text='Your game doesn\'t change until you copy the new file into it yourself.')
         elif self.where == 'copy':
@@ -2375,10 +2405,10 @@ class WWA_OT_save(WithMove, bpy.types.Operator):
                 b.label(text='That is not inside of an extracted game, so you still have to copy it there.', icon='QUESTION')
             folders.draw_backup(b, self)
             if ask:
-                b.label(text='Next, you choose a folder for the backup and your .bck files.', icon='FILE_FOLDER')
+                b.label(text='Next, you choose a folder for the backup and your %s files.' % kind, icon='FILE_FOLDER')
                 b.label(text='The .arc itself stays where it is. You only choose this folder once.')
             elif FOLDERS.place(path):
-                b.label(text='Your .bck files%s go into' % (' and the backup' if self.backup else ''), icon='FILE_FOLDER')
+                b.label(text='Your %s files%s go into' % (kind, ' and the backup' if self.backup else ''), icon='FILE_FOLDER')
                 folders.show_path(b, folder)
             if not self.backup:
                 b.label(text='Without a backup, what is in the file now is gone.', icon='ERROR')
@@ -2393,7 +2423,7 @@ class WWA_OT_save(WithMove, bpy.types.Operator):
             b.label(text='The other %d you saved for this file go in too.' % more if more > 1 else 'The other one you saved for this file goes in too.')
         folders.main_button(l, 'wwa.now', {
             'copy': 'Choose where to save the new .arc' if ask else 'Make the new .arc',
-            'bck': 'Choose where to save the .bck' if ask else 'Make the .bck',
+            'bck': 'Choose where to save the ' + kind if ask else 'Make the ' + kind,
             'game': 'Permanently replace .arc' if not self.backup else 'Choose a backup .arc location' if ask else 'Back up and replace .arc'}[where], then)
 
     def go(self, context):
@@ -2427,6 +2457,59 @@ class WWA_OT_wear(WithModel, bpy.types.Operator):
         move_mode(context, mode)
 
 
+def follow(arm):
+    """Without bone animations, the timeline is as long as the colors."""
+    action, scene = action_of(arm), bpy.context.scene
+    if action and action.get('wwa_only') and scene.wwa_now == action:
+        pick = color_of(arm, action)
+        edit = edit_of(arm, pick)
+        m = colors_in(pick[1]).get(pick[0]) if pick and not edit else None
+        end = edit.wwa_end if edit else m.length if m else action['wwa_length']
+        action['wwa_length'] = scene.frame_end = max(end, 1)
+        if pick:
+            action['wwa_path'] = pick[1]
+
+
+def end_changed(self, context):
+    for arm in rigs(context.scene):
+        if colors_now(arm) == self:
+            follow(arm)
+
+
+class WWA_OT_only(WithModel, bpy.types.Operator):
+    """This model has no bone animations, but its colors can change over time. This lets you see and change them"""
+    bl_idname = 'wwa.only'
+    bl_label = 'Open the colors'
+
+    @classmethod
+    def poll(cls, context):
+        arm = rig(context)
+        return arm is not None and not len(arm.wwa_moves)
+
+    def go(self, context):
+        arm = rig(context)
+        there = json.loads(arm.get('wwa_colors', '[]'))
+        if not there and not color_choices(arm):
+            raise Oops('this model has no colors that can change')
+        settle(context, arm)
+        a = next((a for a in bpy.data.actions if a.get('wwa_only') and a.get('wwa_path') in [arm['wwa_file']] + [x[1] for x in there] and
+                  a.get('wwa_rig') == arm['wwa_model']), None)
+        if a:
+            use_action(context, arm, a)
+            enter(context.scene, a)
+        else:
+            skeleton = skeleton_of(arm)
+            title = os.path.splitext(arm['wwa_model'])[0]
+            a = new_action(context, arm, title, arm['wwa_file'], skeleton.to_bones(None, [0], rest_of(arm))[0], skeleton.exact(), 30, 0, [], '')
+            a['wwa_only'] = 1
+            a['wwa_color'] = next((n for n, _ in there if n.lower() == title.lower() + '.brk'), there[0][0] if there else '')
+        follow(arm)
+        play_mode(context, arm)
+        context.scene.frame_set(0)
+        on_frame(context.scene)
+        return 'Press play, or pick another one under "Colors"' if there else 'Press "New color animation" to make one'
+
+
 def color_items(self, context):
     arm = rig(context)
     there = json.loads(arm.get('wwa_colors', '[]')) if arm else []
@@ -2444,6 +2527,7 @@ class WWA_OT_color(WithMove, bpy.types.Operator):
 
     def go(self, context):
         action_of(rig(context))['wwa_color'] = '' if self.name == 'none' else self.name
+        follow(rig(context))
         on_frame(context.scene)
 
 
@@ -2502,6 +2586,7 @@ class WWA_OT_color_new(WithMove, bpy.types.Operator):
         start_colors(arm, old[0] if old else name, path, empty, m.bytes if m else None)
         arm['wwa_colors'] = json.dumps(find_colors(arm))
         action['wwa_color'] = old[0] if old else name
+        follow(arm)
         on_frame(context.scene)
         return 'Now press "Add a color" and choose what changes its color'
 
@@ -2679,9 +2764,12 @@ class WWA_PT_panel(bpy.types.Panel):
         c = l.column(align=True)
         c.label(text='%s, %s' % (os.path.basename(arm['wwa_file']), arm['wwa_model']), icon='OUTLINER_OB_ARMATURE')
         c.template_list('WWA_UL_moves', '', arm, 'wwa_moves', arm, 'wwa_index', rows=8)
-        r = c.row(align=True)
-        r.operator('wwa.load', icon='PLAY')
-        r.operator('wwa.fresh', text='', icon='FILE_REFRESH')
+        if len(arm.wwa_moves):
+            r = c.row(align=True)
+            r.operator('wwa.load', icon='PLAY')
+            r.operator('wwa.fresh', text='', icon='FILE_REFRESH')
+        else:
+            c.operator('wwa.only', icon='COLOR')
         c = l.column(align=True)
         c.operator('wwa.new', icon='ACTION')
         c.operator('wwa.more', icon='ACTION')
@@ -2705,18 +2793,20 @@ class WWA_PT_panel(bpy.types.Panel):
         a = action_of(arm)
         if not a:
             return
-        b = l.box()
-        b.label(text='Now: ' + a['wwa_name'], icon='PLAY')
+        b, only = l.box(), a.get('wwa_only')
+        b.label(text='Now: only the colors' if only else 'Now: ' + a['wwa_name'], icon='PLAY')
         if s.wwa_now != a:
-            b.label(text='Press "Open this animation" to go on')
+            b.label(text='Press "%s" to go on' % ('Open the colors' if only else 'Open this animation'))
             return
         c = b.column(align=True)
-        c.prop(s, 'frame_end', text='Last frame')
+        if not only:
+            c.prop(s, 'frame_end', text='Last frame')
         c.label(text='%.2f seconds' % (s.frame_end / float(FPS)))
-        b.prop(a, 'wwa_loop', text='')
-        c = b.column(align=True)
-        c.operator('wwa.loop', icon='FILE_REFRESH')
-        c.operator('wwa.sound', icon='SPEAKER')
+        if not only:
+            b.prop(a, 'wwa_loop', text='')
+            c = b.column(align=True)
+            c.operator('wwa.loop', icon='FILE_REFRESH')
+            c.operator('wwa.sound', icon='SPEAKER')
         b.prop(s.tool_settings, 'use_keyframe_insert_auto', text='Make keys by itself')
         draw_colors(l, context, arm, a)
         c = l.column(align=True)
@@ -2730,7 +2820,7 @@ class WWA_PT_panel(bpy.types.Panel):
 
 PROMPT = folders.prompts({'WWA_OT_backup': 'Choosing backup folder', 'WWA_OT_folder': 'Choosing the folder for your animations'})
 CLASSES = [WWA_Move, WWA_UL_moves, WWA_OT_open, WWA_OT_model, WWA_OT_more, WWA_OT_load, WWA_OT_fresh, WWA_OT_new, WWA_OT_loop,
-           WWA_OT_sound, WWA_OT_folder, WWA_OT_save, WWA_OT_backup, WWA_OT_now, WWA_OT_wait, WWA_OT_sure, WWA_OT_answer, WWA_OT_nothing, WWA_OT_write, WWA_OT_wear, WWA_Tint, WWA_OT_color,
+           WWA_OT_sound, WWA_OT_folder, WWA_OT_save, WWA_OT_backup, WWA_OT_now, WWA_OT_wait, WWA_OT_sure, WWA_OT_answer, WWA_OT_nothing, WWA_OT_write, WWA_OT_wear, WWA_Tint, WWA_OT_only, WWA_OT_color,
            WWA_OT_color_edit, WWA_OT_color_new, WWA_OT_color_fresh, WWA_OT_color_key, WWA_OT_color_add, WWA_OT_color_remove, WWA_PT_panel]
 
 
@@ -2747,7 +2837,7 @@ def register():
     bpy.types.Scene.wwa_others = BoolProperty(name='Also in this file', default=False, description='Opens or closes this list')
     bpy.types.Scene.wwa_now = PointerProperty(type=bpy.types.Action)
     bpy.types.Armature.wwa_tints = CollectionProperty(type=WWA_Tint)
-    bpy.types.Action.wwa_end = IntProperty(name='Last color frame', min=0, max=30000, description='The colors can be longer or shorter than the animation. The game plays 30 frames in a second')
+    bpy.types.Action.wwa_end = IntProperty(name='Last color frame', min=0, max=30000, update=end_changed, description='The colors can be longer or shorter than the animation. The game plays 30 frames in a second')
     frames().append(on_frame)
     changes().append(on_change)
     bpy.app.handlers.load_post.append(on_load)

@@ -94,6 +94,8 @@ A .bck file moves the bones. A .brk file changes the colors of a model over time
 
 Open an animation first, then pick a color animation under "Colors" in the panel and press "Change these colors". You see every color that this file moves, and its keys are in the timeline. Go to a frame, pick a color or change the alpha, and press the button next to it to make a key. Press it again to take the key away.
 
+Some models have colors that change but no bone animations, like the black boxes that fade the screen in cutscenes. For those, press "Open the colors" instead of opening an animation.
+
 Alpha says how much you see of something. Mostly 0 is invisible and 1 is all there, but for a few things it's the other way around, like the stone of Ganondorf. You see it right away in Blender.
 
 "Add a color" lists all the other colors of the model that you can change. "Last color frame" is where the colors end, and they can be longer or shorter than the animation. "New color animation" starts an empty one. The game only plays it if it has the name of an old one, or if a cutscene or the code of the game plays it.

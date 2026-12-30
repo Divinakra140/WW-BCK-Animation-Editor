@@ -75,6 +75,7 @@
 
 - A .bck file moves the bones. A .brk file changes the colors of a model over time, and it can also make something appear, disappear or glow. In Demo43.arc, for example, the stone around Ganondorf is there from the start, but you can't see it until its .brk file makes it appear.
 - Open an animation first. Then pick a color animation under "Colors" in the panel. If one has the same name as the animation, it's picked by itself.
+- Some models have colors that change but no bone animations, like the black boxes that fade the screen in cutscenes. For those, press "Open the colors" instead.
 - Press "Change these colors". You see every color that this file moves, and its keys are in the timeline, like the keys of the bones.
 - Go to a frame, pick a color or change the alpha, and press the button next to it to make a key. Press it again to take the key away. "Make keys by itself" also works for colors.
 - Alpha says how much you see of something. Mostly 0 is invisible and 1 is all there, but for a few things it's the other way around, like the stone of Ganondorf. You see it right away in Blender.
