@@ -41,7 +41,7 @@
 - To see another one, press "Another model of this file" and pick it. It appears next to the first one, with its own bones and its own animations. The list always shows the animations of the model you selected.
 - Some models have no animations, like the shield of the Darknut. The code of the game attaches them to the body while you play.
 - The parts stand next to the body and not on it, so you can't see right away if a sword or a shield goes through the body. Check that in the game.
-- For a few characters with a separate head, like the pirates of Tetra, the add-on puts the head on by itself.
+- For a few characters with a separate head, like the pirates or rito, the add-on puts the head on by itself.
 
 ## How to make a new animation
 
